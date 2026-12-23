@@ -100,6 +100,9 @@ export class BattleScene {
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointer = new THREE.Vector2();
   private readonly hoverBox: THREE.Group;
+  private readonly hoverUnitRing: THREE.Mesh;
+  private hoveredUnitId: UnitId | null = null;
+  private speedMultiplier = 1;
   private readonly hoverFillMat = new THREE.MeshBasicMaterial({ color: 0xffdf6b, transparent: true, opacity: 0.16, depthWrite: false });
   private readonly hoverEdgeMat = new THREE.MeshBasicMaterial({ color: 0xffdf6b, transparent: true, opacity: 0.95, depthWrite: false });
   private readonly torchFlames: THREE.Mesh[] = [];
@@ -111,7 +114,7 @@ export class BattleScene {
   private readonly rings: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }[] = [];
   private readonly activeRing: THREE.Mesh;
   private tileClickHandler: ((pos: Position) => void) | null = null;
-  private hoverTileHandler: ((pos: Position | null) => void) | null = null;
+  private hoverTileHandler: ((pos: Position | null, clientX: number, clientY: number) => void) | null = null;
   private lastHoverKey: string | null = null;
   private hoverValid: boolean | null = null;
   private boardGroup: THREE.Group | null = null;
@@ -173,6 +176,14 @@ export class BattleScene {
     this.activeRing.rotation.x = Math.PI / 2;
     this.scene.add(this.activeRing);
 
+    this.hoverUnitRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.46, 0.045, 10, 40),
+      mat(0xe05c4d, { emissive: 0xc22e1d, emissiveIntensity: 0.8, roughness: 0.4 }),
+    );
+    this.hoverUnitRing.rotation.x = Math.PI / 2;
+    this.hoverUnitRing.visible = false;
+    this.scene.add(this.hoverUnitRing);
+
     this.sync(state);
     this.resize();
     window.addEventListener("resize", this.onResize);
@@ -186,8 +197,28 @@ export class BattleScene {
   }
 
   /** Notified when the hovered tile changes (null = pointer left the board). */
-  onHoverTile(handler: (pos: Position | null) => void): void {
+  onHoverTile(handler: (pos: Position | null, clientX: number, clientY: number) => void): void {
     this.hoverTileHandler = handler;
+  }
+
+  /** Red ring under the hovered unit (enemy inspection highlight). */
+  setHoveredUnit(unitId: UnitId | null): void {
+    this.hoveredUnitId = unitId;
+    const mesh = unitId ? this.unitMeshes.get(unitId) : undefined;
+    this.hoverUnitRing.visible = Boolean(mesh);
+    if (mesh) this.hoverUnitRing.position.set(mesh.position.x, TILE_TOP + 0.06, mesh.position.z);
+  }
+
+  /** Quick-select pop for squad portraits. */
+  focusUnit(unitId: UnitId): Promise<void> {
+    const mesh = this.unitMeshes.get(unitId);
+    if (!mesh) return Promise.resolve();
+    return this.pulse(mesh, 0.4, 0.22, 0.18);
+  }
+
+  /** Scales all tweens/particles (game-speed control). */
+  setSpeedMultiplier(multiplier: number): void {
+    this.speedMultiplier = Math.max(0.5, Math.min(4, multiplier));
   }
 
   /** Tint the hover frame green/red once the caller dry-runs an ability on it. */
@@ -346,6 +377,7 @@ export class BattleScene {
       });
       this.syncOverhead(unit);
     }
+    if (this.hoveredUnitId) this.setHoveredUnit(this.hoveredUnitId);
     const activeId = state.activeUnitId;
     const active = activeId ? state.units[activeId] : undefined;
     this.activeRing.visible = Boolean(active && isAlive(active));
@@ -916,7 +948,7 @@ export class BattleScene {
   private loop = (): void => {
     if (this.disposed) return;
     this.raf = requestAnimationFrame(this.loop);
-    const dt = Math.min(0.05, this.clock.getDelta());
+    const dt = Math.min(0.05, this.clock.getDelta()) * this.speedMultiplier;
     const t = this.clock.elapsedTime;
 
     for (const tween of [...this.tweens]) {
@@ -929,6 +961,14 @@ export class BattleScene {
     }
     for (const s of this.surfaceMats) {
       s.mat.emissiveIntensity = s.base * (1 + 0.22 * Math.sin(t * 2.6 + s.phase));
+    }
+    // Reachable-frame breathing glow + hover-frame pulse (soft, not a carpet).
+    const glow = Math.sin(t * 3.2);
+    this.reachableEdgeMat.opacity = 0.8 + glow * 0.18;
+    this.reachableFillMat.opacity = 0.09 + glow * 0.035;
+    if (this.hoverBox.visible) {
+      const s = 1 + Math.sin(t * 7) * 0.03;
+      this.hoverBox.scale.set(s, 1, s);
     }
     this.torchFlames.forEach((flame, i) => {
       const f = 1 + Math.sin(t * 9 + i * 1.7) * 0.16;
@@ -1539,7 +1579,7 @@ export class BattleScene {
     const k = pos ? `${pos.x},${pos.y}` : null;
     if (k !== this.lastHoverKey) {
       this.lastHoverKey = k;
-      this.hoverTileHandler?.(pos);
+      this.hoverTileHandler?.(pos, event.clientX, event.clientY);
     }
   };
 

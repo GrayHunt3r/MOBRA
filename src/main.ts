@@ -75,6 +75,8 @@ let enemyRunning = false;
 /** Incremented on restart: a stale enemy loop sees the mismatch and stops. */
 let enemyToken = 0;
 let selectedAbilityId: AbilityId | null = null;
+let speedMultiplier = 1;
+let metaRewarded = false;
 
 const scene = new BattleScene(container, state);
 const hud = createHud(document.body, {
@@ -88,6 +90,32 @@ const hud = createHud(document.body, {
     if (!next) sfx.play("click");
     return next;
   },
+  onSpeedChange: (multiplier) => {
+    speedMultiplier = multiplier;
+    scene.setSpeedMultiplier(multiplier);
+    sfx.play("click");
+  },
+  onFocusUnit: (unitId) => {
+    sfx.play("click");
+    void scene.focusUnit(unitId);
+  },
+  onMoveMode: () => selectAbility(null),
+  onAbilityShortcut: () => {
+    const activeId = state.activeUnitId;
+    const active = activeId ? state.units[activeId] : undefined;
+    if (!active || busy) return;
+    const usable = active.abilities.find((id) => {
+      const def = state.abilities[id];
+      if (!def) return false;
+      const spent =
+        (def.actionCost === "action" && !active.actionEconomy.actionAvailable) ||
+        (def.actionCost === "bonusAction" && !active.actionEconomy.bonusActionAvailable) ||
+        (def.actionCost === "reaction" && !active.actionEconomy.reactionAvailable);
+      return !spent && def.resourceCost <= active.resource.current && (active.cooldowns[id] ?? 0) === 0;
+    });
+    if (usable) selectAbility(usable);
+    else hud.update(state, "Нет доступных сейчас способностей", selectedAbilityId);
+  },
 });
 hud.setMuted(sfx.isMuted);
 
@@ -99,6 +127,7 @@ function restartBattle(): void {
   sfx.play("click");
   enemyToken++; // stop any in-flight enemy loop at its next checkpoint
   enemyRunning = false;
+  metaRewarded = false;
   selectedAbilityId = null;
   state = createDemoCombatState();
   scene.sync(state);
@@ -162,6 +191,8 @@ function setBusy(next: boolean): void {
   if (next) {
     scene.setReachableTiles(null);
     scene.setTargetPreview(null, 0, true);
+    scene.setHoveredUnit(null);
+    hud.hideUnitTooltip();
   }
 }
 
@@ -257,6 +288,10 @@ async function playEvents(events: readonly CombatEvent[]): Promise<{ message: st
         break;
       case "COMBAT_ENDED":
         sfx.play(event.outcome === "victory" ? "victory" : "defeat");
+        if (event.outcome === "victory" && !metaRewarded) {
+          metaRewarded = true;
+          hud.addMetaRewards(50, 5);
+        }
         break;
       case "UNIT_MOVE_REJECTED":
         sfx.play("rejected");
@@ -313,7 +348,7 @@ async function runEnemyTurns(): Promise<void> {
 
       // No break on END_TURN: the loop top re-checks the active unit, so a
       // following enemy (next in initiative) keeps acting in the same run.
-      await delay(ENEMY_STEP_PAUSE_MS);
+      await delay(ENEMY_STEP_PAUSE_MS / speedMultiplier);
     }
   } finally {
     if (token === enemyToken) {
@@ -381,9 +416,23 @@ scene.onTileClick((pos) => {
   else void dispatchMove(pos);
 });
 
-scene.onHoverTile((pos) => {
+scene.onHoverTile((pos, clientX, clientY) => {
   if (pos && !busy) sfx.play("hover");
-  if (busy || !selectedAbilityId || !pos) {
+  if (busy || !pos) {
+    scene.setHoveredUnit(null);
+    hud.hideUnitTooltip();
+    scene.setTargetPreview(null, 0, true);
+    return;
+  }
+  // Enemy/ally inspection: red ring + tooltip with HP/threat/statuses.
+  const hovered = Object.values(state.units).find(
+    (u) => u.hp > 0 && u.pos.x === pos.x && u.pos.y === pos.y,
+  );
+  scene.setHoveredUnit(hovered?.id ?? null);
+  if (hovered) hud.showUnitTooltip(hovered, state, clientX, clientY);
+  else hud.hideUnitTooltip();
+
+  if (!selectedAbilityId) {
     scene.setTargetPreview(null, 0, true);
     return;
   }

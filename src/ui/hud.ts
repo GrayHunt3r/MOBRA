@@ -43,6 +43,7 @@ export interface HudCallbacks {
   onLevelChoice: (heroId: string, choice: DraftOption) => void;
   onResetMeta: () => void;
   onRestAtTavern: () => void;
+  onGolemBattle: () => void;
 }
 
 export interface TavernHeroView {
@@ -472,6 +473,10 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): Hud {
       rest.type = "button";
       attachTooltip(rest, "<b>Отдохнуть у очага</b><br>Полностью восстанавливает HP и ресурс-ману обоих героев, снимает боевые дебаффы и pending-баффы. Кулдауны сбрасываются со стартом следующего боя.");
       rest.addEventListener("click", () => callbacks.onRestAtTavern());
+      const golemBtn = el("button", "hud-tavern-golem", body, "🗿 Бой с каменным големом") as HTMLButtonElement;
+      golemBtn.type = "button";
+      attachTooltip(golemBtn, "<b>Каменный голем</b><br>Тестовый бой с GLB-моделью: 65 HP, броня 3, тяжёлый удар и бросок камня. Прогресс забега не затрагивает.");
+      golemBtn.addEventListener("click", () => callbacks.onGolemBattle());
     } else if (tavernTab === "heroes") {
       for (const hero of view.heroes) {
         const card = el("div", "hud-tavern-hero-card", body);

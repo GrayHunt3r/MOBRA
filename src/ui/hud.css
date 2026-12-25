@@ -974,6 +974,21 @@ body {
 
 .hud-tavern-rest:hover { background: linear-gradient(180deg, #71471f, #4d2f16); }
 
+.hud-tavern-golem {
+  display: block;
+  margin: 8px auto 0;
+  padding: 9px 20px;
+  border-radius: 11px;
+  border: 1px solid #58a6d6;
+  background: linear-gradient(180deg, #2c4a66, #1d3347);
+  color: #aee6ff;
+  font-size: 13px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.hud-tavern-golem:hover { background: linear-gradient(180deg, #37597a, #26415a); }
+
 /* --- Create / tavern / chest / level-up screens --- */
 .hud-screen-panel {
   position: fixed;

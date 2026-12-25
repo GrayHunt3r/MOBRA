@@ -97,6 +97,25 @@ export const ABILITY_DEFINITIONS: readonly AbilityDefinition[] = [
       { type: "applyStatus", statusId: "stun", magnitude: 0, durationTurns: 1 },
     ],
   },
+  // Stone Golem (GLB test boss) — heavy melee slam, thrown rock, roar.
+  {
+    id: "golem-slam", name: "Каменный удар", actionCost: "action", resourceCost: 0, movementCost: 0,
+    cooldownTurns: 1, range: 1, target: "unit", threatAmount: 5, requiresLineOfSight: false,
+    effects: [{ type: "damage", amount: 10, damageKind: "physical" }],
+  },
+  {
+    id: "golem-rock-throw", name: "Бросок камня", actionCost: "action", resourceCost: 4, movementCost: 0,
+    cooldownTurns: 2, range: 5, target: "tile", areaRadius: 1, requiresLineOfSight: true,
+    effects: [{ type: "damage", amount: 7, damageKind: "physical" }],
+  },
+  {
+    id: "golem-roar", name: "Рёв голема", actionCost: "bonusAction", resourceCost: 2, movementCost: 0,
+    cooldownTurns: 3, range: 4, target: "unit", requiresLineOfSight: false,
+    effects: [
+      { type: "threat", amount: 8 },
+      { type: "applyStatus", statusId: "stun", magnitude: 0, durationTurns: 1 },
+    ],
+  },
 ];
 
 const KNIGHT_ABILITIES = ["sword-strike", "provoke", "bandage", "shield-wall"] as const;
@@ -154,10 +173,13 @@ interface EnemyTemplate {
   readonly name: string;
 }
 
+const GOLEM_ABILITIES = ["golem-slam", "golem-rock-throw", "golem-roar"] as const;
+
 const ENEMY_TEMPLATES: Record<string, EnemyTemplate> = {
   goblin: { maxHp: 16, initiative: 12, movement: 5, resource: { kind: "energy", current: 5, max: 8 }, damageBonus: 0, name: "Гоблин" },
   brute: { maxHp: 28, initiative: 10, movement: 4, resource: { kind: "energy", current: 5, max: 8 }, damageBonus: 2, name: "Громила" },
   boss: { maxHp: 42, initiative: 16, movement: 5, resource: { kind: "energy", current: 8, max: 10 }, damageBonus: 3, name: "Вождь гоблинов" },
+  "stone-golem": { maxHp: 65, initiative: 16, movement: 3, resource: { kind: "energy", current: 8, max: 10 }, damageBonus: 2, name: "Каменный голем" },
 };
 
 /** Clones class ability definitions for one hero: learned skills + upgrades + item/bonus scaling. */
@@ -204,7 +226,8 @@ function heroAbilityIds(
 
 /** Enemy ability ids scaled by template + room level (shared per kind). */
 function enemyAbilityIds(kind: string, damageBonus: number, book: Map<string, AbilityDefinition>): string[] {
-  return GOBLIN_ABILITIES.map((templateId) => {
+  const templateIds: readonly string[] = kind === "stone-golem" ? GOLEM_ABILITIES : GOBLIN_ABILITIES;
+  return templateIds.map((templateId) => {
     const base = ABILITY_DEFINITIONS.find((d) => d.id === templateId);
     if (!base) throw new Error(`Unknown enemy ability template: ${templateId}`);
     if (damageBonus === 0) {
@@ -272,7 +295,7 @@ export function createRoomCombatState(
     const levelBonus = Math.max(0, room.enemyLevel - 1);
     const maxHp = Math.round(template.maxHp * (1 + 0.3 * levelBonus));
     units.push(unit({
-      id: `${kind}-${i}`,
+      id: kind === "stone-golem" ? "stone-golem" : `${kind}-${i}`,
       name: template.name,
       team: "enemy",
       pos: spawn,
@@ -287,4 +310,29 @@ export function createRoomCombatState(
   });
 
   return createCombatState(room.arena, units, [...book.values()]);
+}
+
+/** Standalone test battle against the Stone Golem GLB boss (from the tavern). */
+export function createStoneGolemBattle(
+  heroes: readonly HeroState[],
+  itemById: ReadonlyMap<string, LootItemDef>,
+  classById: ReadonlyMap<string, HeroClassDef> = new Map(Object.entries(HERO_CLASSES)),
+): CombatState {
+  const demo = createDemoCombatState();
+  const room: RoomPlan = {
+    id: "golem-test",
+    index: 0,
+    kind: "boss",
+    enemyLevel: 2,
+    rewardMultiplier: 1,
+    arena: demo.arena,
+    playerSpawns: [
+      { x: 1, y: 1 },
+      { x: 1, y: 4 },
+    ],
+    enemySpawns: [{ x: 8, y: 4 }],
+    enemyKinds: ["stone-golem"],
+    xpReward: 80,
+  };
+  return createRoomCombatState(room, heroes, itemById, classById);
 }

@@ -48,7 +48,7 @@ import {
   recordRoomCleared,
 } from "./core/quests.js";
 import { createSaveStore, type MetaSave, type RunSave } from "./core/save.js";
-import { createRoomCombatState, createDemoCombatState } from "./data/demoBattle.js";
+import { createRoomCombatState, createDemoCombatState, createStoneGolemBattle } from "./data/demoBattle.js";
 import { BASIC_ATTACK_BY_CLASS, HERO_CLASSES } from "./data/classes.js";
 import { ITEM_BY_ID, SHOP_ITEMS } from "./data/items.js";
 import { GOBLIN_MINES, QUEST_POOL } from "./data/dungeonContent.js";
@@ -138,6 +138,8 @@ let bossClearedPending = false;
 let leveledQueue: string[] = [];
 let afterLevelReturn: "map" | "tavern" = "map";
 let roomResolved = false;
+/** True during the standalone Stone Golem test battle (no run rewards). */
+let golemTestBattle = false;
 
 let busy = false;
 let enemyRunning = false;
@@ -239,6 +241,7 @@ const hud = createHud(document.body, {
   onAssignChest: (itemId, heroId) => assignChestItem(itemId, heroId),
   onLevelChoice: (heroId, choice) => pickLevelChoice(heroId, choice),
   onRestAtTavern: () => restAtTavern(),
+  onGolemBattle: () => startGolemBattle(),
   onResetMeta: () => {
     meta = { ...meta, gold: 250, gems: 15 };
     saveStore.saveMeta(meta);
@@ -447,6 +450,7 @@ function completeCurrentRoom(): void {
 
 function loadRoomBattle(roomIndex: number, enterCombat: boolean): void {
   if (!run) return;
+  golemTestBattle = false;
   state = buildStateForCurrentRoomAt(roomIndex);
   scene.dispose();
   scene = new BattleScene(appContainer, state);
@@ -477,6 +481,37 @@ function buildStateForCurrentRoomAt(roomIndex: number): CombatState {
     replaceHeroes(partyHeroes().map((h) => ({ ...h, pendingStatuses: [] })));
   }
   return built;
+}
+
+/** Standalone GLB test battle in the tavern dungeon tab (does not touch the saved run). */
+function startGolemBattle(): void {
+  sfx.play("click");
+  enemyToken++;
+  enemyRunning = false;
+  metaRewarded = false;
+  roomResolved = false;
+  selectedAbilityId = null;
+  const heroes = meta.heroes.length > 0
+    ? meta.heroes
+    : [
+        createHero("p1", "knight", "Рыцарь", HERO_CLASSES["warrior"] as NonNullable<(typeof HERO_CLASSES)[string]>),
+        createHero("p1", "mage", "Маг", HERO_CLASSES["mage"] as NonNullable<(typeof HERO_CLASSES)[string]>),
+      ];
+  golemTestBattle = true;
+  state = createStoneGolemBattle(heroes, ITEM_BY_ID, HERO_CLASS_MAP);
+  scene.dispose();
+  scene = new BattleScene(appContainer, state);
+  scene.setSpeedMultiplier(speedMultiplier);
+  wireScene(scene);
+  mode = "combat";
+  hud.hideTavern();
+  hud.hideRunMap();
+  hud.hideChest();
+  hud.hideLevelUp();
+  hud.setBannerSuppressed(false);
+  setBusy(false);
+  hud.update(state, "", null);
+  refreshHighlights();
 }
 
 function enterMapMode(): void {
@@ -684,6 +719,7 @@ function handleCombatEndTransition(): boolean {
   roomResolved = true;
   const room = run?.rooms[runSave?.nextRoomIndex ?? 0];
   writeBackPartyHp();
+  if (golemTestBattle) return false; // test battle: banner only, no run rewards
 
   const deadKinds = Object.values(state.units)
     .filter((u) => u.team === "enemy" && u.hp <= 0)

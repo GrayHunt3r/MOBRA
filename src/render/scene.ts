@@ -7,6 +7,7 @@
  */
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
+import { GLTFLoader, type GLTF } from "three/addons/loaders/GLTFLoader.js";
 import { isAlive, type CombatEvent, type CombatState, type Position, type SurfaceKind, type Unit, type UnitId } from "../core/types.js";
 
 const TILE_TOP = 0.24;
@@ -45,6 +46,11 @@ interface UnitVisual {
   overhead: THREE.Group;
   hpFill: THREE.Mesh;
   dots: THREE.Mesh[];
+}
+
+interface GolemModel {
+  readonly mixer: THREE.AnimationMixer;
+  readonly actions: ReadonlyMap<string, THREE.AnimationAction>;
 }
 
 /** Articulated figurine rig: pivots animated by idle/run/attack/hit code. */
@@ -109,6 +115,8 @@ export class BattleScene {
   private readonly unitMeshes = new Map<UnitId, THREE.Group>();
   private readonly unitVisuals = new Map<UnitId, UnitVisual>();
   private readonly unitRigs = new Map<UnitId, UnitRig>();
+  private readonly golemModels = new Map<UnitId, GolemModel>();
+  private static golemLoadPromise: Promise<GLTF> | null = null;
   private readonly clickables: THREE.Object3D[] = [];
   private readonly surfaceMats: { mat: THREE.MeshStandardMaterial; base: number; phase: number }[] = [];
   private readonly tweens = new Set<Tween>();
@@ -409,6 +417,7 @@ export class BattleScene {
   playMove(event: MoveEvent): Promise<void> {
     const mesh = this.unitMeshes.get(event.unitId);
     if (!mesh || event.path.length === 0) return Promise.resolve();
+    const walkedModel = this.playModelClip(event.unitId, ["walk"], 0.12);
 
     const waypoints = [event.from, ...event.path].map((p) => {
       const w = this.gridToWorld(p);
@@ -459,6 +468,7 @@ export class BattleScene {
               this.spawnDust(last);
             }
             if (rig) this.resetRigPose(rig);
+            if (walkedModel) this.playModelClip(event.unitId, ["idle"], 0.15);
             resolve();
             return true;
           }
@@ -487,7 +497,7 @@ export class BattleScene {
     if (dist > 0.01) mesh.rotation.y = Math.atan2(dx, dz);
 
     void this.pulse(mesh, 0.28, 0.16, 0.14); // caster pop, overlaps the flight
-    this.swingWeaponArm(event.unitId);
+    if (!this.playModelClip(event.unitId, ["attack"], 0.08)) this.swingWeaponArm(event.unitId);
 
     const projectileColor = BattleScene.projectileColorFor(event.abilityId);
     if (projectileColor !== null && dist > 1.4) {
@@ -534,6 +544,7 @@ export class BattleScene {
     if (abilityId.includes("fel")) return 0xb46ae8;
     if (abilityId.includes("arcane") || abilityId.includes("bolt")) return 0x6ad9ff;
     if (abilityId.includes("frost") || abilityId.includes("ice")) return 0xaee6ff;
+    if (abilityId.includes("rock")) return 0xc2a878;
     return null;
   }
 
@@ -1031,6 +1042,7 @@ export class BattleScene {
       if (tween.update(dt)) this.tweens.delete(tween);
     }
     this.updateIdleRigs(t);
+    for (const model of this.golemModels.values()) model.mixer.update(dt);
     // Gentle life: pulsing active ring and breathing surface glow.
     if (this.activeRing.visible) {
       const s = 1 + Math.sin(t * 3.2) * 0.07;
@@ -1753,8 +1765,90 @@ export class BattleScene {
       this.clickables.push(child);
     });
     this.scene.add(group);
+    if (unit.id === "stone-golem") this.attachGolemModel(unit.id, group);
     this.buildOverhead(unit);
     return group;
+  }
+
+  /**
+   * Loads the skinned Stone Golem GLB (cached across scenes), normalizes it
+   * to a boss height, hides the procedural figurine, and registers its
+   * animation mixer. On load failure the procedural golem stays visible.
+   */
+  private attachGolemModel(unitId: UnitId, group: THREE.Group): void {
+    if (!BattleScene.golemLoadPromise) {
+      const url = `${import.meta.env.BASE_URL}Stone_Golem.glb`;
+      BattleScene.golemLoadPromise = new GLTFLoader().loadAsync(url);
+    }
+    void BattleScene.golemLoadPromise
+      .then((gltf) => {
+        const root = gltf.scene;
+        const box = new THREE.Box3().setFromObject(root);
+        const size = box.getSize(new THREE.Vector3());
+        const center = box.getCenter(new THREE.Vector3());
+        const scale = size.y > 0 ? 1.95 / size.y : 1;
+        root.scale.setScalar(scale);
+        root.rotation.y = Math.PI; // model authored facing -Z; turn its front to the camera side
+        root.position.set(-center.x * scale, -box.min.y * scale + 0.02, -center.z * scale);
+        root.traverse((child) => {
+          if (child instanceof THREE.Mesh) {
+            child.castShadow = true;
+            child.receiveShadow = true;
+            child.frustumCulled = false; // skinned bounds can cull the model wrongly
+          }
+        });
+        // Hide the procedural figurine parts (the GLB replaces them).
+        // NOTE: traverse() includes the group itself — never hide the group.
+        const procedural: THREE.Object3D[] = [];
+        group.traverse((child) => procedural.push(child));
+        for (const child of procedural) {
+          if (child !== group) child.visible = false;
+        }
+        group.add(root);
+
+        const mixer = new THREE.AnimationMixer(root);
+        const actions = new Map<string, THREE.AnimationAction>();
+        for (const clip of gltf.animations) {
+          actions.set(clip.name.toLowerCase(), mixer.clipAction(clip));
+        }
+        const idle = actions.get("idle");
+        if (idle) {
+          idle.setLoop(THREE.LoopRepeat, Infinity);
+          idle.play();
+        }
+        const attack = actions.get("attack");
+        if (attack) {
+          attack.setLoop(THREE.LoopOnce, 1);
+          attack.clampWhenFinished = true;
+          mixer.addEventListener("finished", (e) => {
+            if (e.action === attack && idle) {
+              attack.fadeOut(0.15);
+              idle.reset().fadeIn(0.15).play();
+            }
+          });
+        }
+        this.golemModels.set(unitId, { mixer, actions });
+      })
+      .catch((err: unknown) => {
+        console.warn("Stone_Golem.glb failed to load, using procedural figurine:", err);
+      });
+  }
+
+  /** Crossfades the golem model to a clip whose lowercase name contains a key. */
+  private playModelClip(unitId: UnitId, keys: readonly string[], fade = 0.12): boolean {
+    const model = this.golemModels.get(unitId);
+    if (!model) return false;
+    let next: THREE.AnimationAction | undefined;
+    for (const key of keys) {
+      next = model.actions.get(key);
+      if (next) break;
+    }
+    if (!next) return false;
+    for (const act of model.actions.values()) {
+      if (act !== next && act.isRunning()) act.fadeOut(fade);
+    }
+    next.reset().fadeIn(fade).play();
+    return true;
   }
 
   /** Screen-aligned HP bar + status dots floating above a figurine (fixed camera). */

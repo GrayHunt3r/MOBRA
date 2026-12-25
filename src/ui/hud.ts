@@ -15,6 +15,7 @@ import { describeItemEffect, rollForItem, type LootItemDef } from "../core/loot.
 import type { DraftOption } from "../core/progression.js";
 import type { QuestDef, QuestState } from "../core/quests.js";
 import type { AbilityId, CombatState, Unit, UnitId } from "../core/types.js";
+import { icon } from "./icons.js";
 import "./hud.css";
 
 export interface HudCallbacks {
@@ -41,6 +42,7 @@ export interface HudCallbacks {
   onAssignChest: (itemId: string, heroId: string | null) => void;
   onLevelChoice: (heroId: string, choice: DraftOption) => void;
   onResetMeta: () => void;
+  onRestAtTavern: () => void;
 }
 
 export interface TavernHeroView {
@@ -150,18 +152,35 @@ export function unitAvatar(unit: Unit): string {
   return "🧑";
 }
 
-function abilityIcon(abilityId: AbilityId): string {
-  if (abilityId.includes("fire")) return "☄️";
-  if (abilityId.includes("arcane") || abilityId.includes("bolt")) return "⚡";
-  if (abilityId.includes("frost")) return "💚";
-  if (abilityId.includes("sword")) return "⚔️";
-  if (abilityId.includes("stab")) return "🗡️";
-  if (abilityId.includes("fel")) return "☠️";
-  if (abilityId.includes("shield")) return "🛡️";
-  if (abilityId.includes("provoke") || abilityId.includes("shriek")) return "📢";
-  if (abilityId.includes("bandage") || abilityId.includes("mend")) return "✚";
-  return "✦";
+/** Maps an ability id to an SVG icon name (icons.ts, with diamond fallback). */
+function abilityIconName(abilityId: AbilityId): string {
+  if (abilityId.includes("fire")) return "fire";
+  if (abilityId.includes("arcane") || abilityId.includes("bolt")) return "bolt";
+  if (abilityId.includes("frost") || abilityId.includes("mend") || abilityId.includes("bandage")) return "heal";
+  if (abilityId.includes("staff")) return "staff";
+  if (abilityId.includes("bow") || abilityId.includes("volley") || abilityId.includes("aimed")) return "bow";
+  if (abilityId.includes("dagger") || abilityId.includes("stab")) return "dagger";
+  if (abilityId.includes("sword") || abilityId.includes("whirlwind")) return "sword";
+  if (abilityId.includes("fel")) return "fel";
+  if (abilityId.includes("shield") || abilityId.includes("smoke")) return "shield";
+  if (abilityId.includes("provoke") || abilityId.includes("shriek") || abilityId.includes("callwolf")) return "horn";
+  if (abilityId.includes("trap")) return "ice";
+  return "star";
 }
+
+const STATUS_ICON_NAME: Record<string, string> = {
+  shield: "shield",
+  burning: "burn",
+  stun: "stun",
+  regen: "regen",
+};
+
+const STATUS_TOOLTIP_TEXT: Record<string, string> = {
+  shield: "Поглощает входящий урон до исчерпания запаса.",
+  burning: "Получает урон в начале своего хода.",
+  stun: "Пропускает ход и не может тратить реакции.",
+  regen: "Восстанавливает здоровье в начале своего хода.",
+};
 
 function abilityElementClass(state: CombatState, abilityId: AbilityId): string {
   const def = state.abilities[abilityId];
@@ -207,6 +226,36 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): Hud {
   let goldDisplay = 250;
   let gemsDisplay = 15;
 
+  /* Generic hover/focus tooltip (180ms delay, viewport-clamped). */
+  const globalTooltip = el("div", "hud-global-tooltip", root);
+  globalTooltip.style.display = "none";
+  let tooltipTimer: number | undefined;
+  const hideTooltipNow = (): void => {
+    window.clearTimeout(tooltipTimer);
+    globalTooltip.style.display = "none";
+  };
+  const attachTooltip = (elm: HTMLElement, html: string | (() => string)): void => {
+    const show = (): void => {
+      window.clearTimeout(tooltipTimer);
+      tooltipTimer = window.setTimeout(() => {
+        globalTooltip.innerHTML = typeof html === "string" ? html : html();
+        globalTooltip.style.display = "block";
+        const rect = elm.getBoundingClientRect();
+        const tw = 240;
+        const th = globalTooltip.offsetHeight;
+        const x = Math.max(8, Math.min(rect.left, window.innerWidth - tw - 8));
+        let y = rect.bottom + 8;
+        if (y + th > window.innerHeight - 8) y = Math.max(8, rect.top - th - 8);
+        globalTooltip.style.left = `${x}px`;
+        globalTooltip.style.top = `${y}px`;
+      }, 180);
+    };
+    elm.addEventListener("mouseenter", show);
+    elm.addEventListener("mouseleave", hideTooltipNow);
+    elm.addEventListener("focus", show);
+    elm.addEventListener("blur", hideTooltipNow);
+  };
+
   /* ---------------- Top bar ---------------- */
   const topbar = el("div", "hud-topbar", root);
   const logo = el("div", "hud-logo", topbar);
@@ -219,27 +268,38 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): Hud {
   el("span", "hud-top-pill-icon", roundPill, "◆");
   const roundEl = el("span", "hud-value", roundPill, "1");
   const partyPill = el("div", "hud-top-pill", topbar);
-  el("span", "hud-top-pill-icon", partyPill, "❤️");
+  const partyIcon = el("span", "hud-top-pill-icon", partyPill, "");
+  partyIcon.innerHTML = icon("heart", 14);
   const partyHpEl = el("span", "hud-value", partyPill, "—");
   const goldPill = el("div", "hud-top-pill", topbar);
-  el("span", "hud-top-pill-icon", goldPill, "◉");
+  const goldIcon = el("span", "hud-top-pill-icon", goldPill, "");
+  goldIcon.innerHTML = icon("coin", 15);
   const goldEl = el("span", "hud-value", goldPill, "");
   const gemsPill = el("div", "hud-top-pill", topbar);
-  el("span", "hud-top-pill-icon gems", gemsPill, "💎");
+  const gemsIcon = el("span", "hud-top-pill-icon gems", gemsPill, "");
+  gemsIcon.innerHTML = icon("gem", 15);
   const gemsEl = el("span", "hud-value", gemsPill, "");
+  attachTooltip(partyPill, () => `<b>Здоровье партии</b><br>${partyHpEl.textContent ?? ""} — сумма HP всех героев отряда.`);
+  attachTooltip(goldPill, () => `<b>Золото: ${goldDisplay}</b><br>Тратится на рынке в таверне, зарабатывается квестами и победами.`);
+  attachTooltip(gemsPill, () => `<b>Кристаллы: ${gemsDisplay}</b><br>Редкая валюта мета-прогресса (награды за победы).`);
+  attachTooltip(roundPill, () => `<b>Раунд ${roundEl.textContent ?? "1"}</b><br>Номер текущего раунда в этом бою забега.`);
   const topButtons = el("div", "hud-top-buttons", topbar);
-  const muteBtn = el("button", "hud-icon-btn", topButtons, "🔊") as HTMLButtonElement;
+  const muteBtn = el("button", "hud-icon-btn", topButtons, "") as HTMLButtonElement;
   muteBtn.type = "button";
   muteBtn.title = "Звук вкл/выкл";
+  muteBtn.innerHTML = icon("soundOn", 17);
   const applyMuted = (muted: boolean): void => {
-    muteBtn.textContent = muted ? "🔇" : "🔊";
+    muteBtn.innerHTML = icon(muted ? "soundOff" : "soundOn", 17);
     muteBtn.classList.toggle("is-muted", muted);
     soundCheckbox.checked = !muted;
   };
+  attachTooltip(muteBtn, "<b>Звук</b><br>Вкл/выкл все процедурные звуки. Сохраняется в браузере.");
   muteBtn.addEventListener("click", () => applyMuted(callbacks.onToggleMute()));
-  const gearBtn = el("button", "hud-icon-btn", topButtons, "⚙️") as HTMLButtonElement;
+  const gearBtn = el("button", "hud-icon-btn", topButtons, "") as HTMLButtonElement;
   gearBtn.type = "button";
   gearBtn.title = "Настройки";
+  gearBtn.innerHTML = icon("gear", 17);
+  attachTooltip(gearBtn, "<b>Настройки</b><br>Звук, подсказки внизу экрана и сброс золота/кристаллов.");
 
   /* ---------------- Settings popover ---------------- */
   const settings = el("div", "hud-settings", root);
@@ -286,17 +346,23 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): Hud {
   const hpFill = el("div", "hud-hp-fill", hpBar);
 
   const statTiles = el("div", "hud-stat-tiles", panel);
-  const makeTile = (icon: string, label: string): HTMLSpanElement => {
+  const makeTile = (iconName: string, label: string): { value: HTMLSpanElement; iconEl: HTMLSpanElement } => {
     const tile = el("div", "hud-stat-tile", statTiles);
-    el("span", "hud-stat-icon", tile, icon);
+    const iconEl = el("span", "hud-stat-icon", tile, "");
+    iconEl.innerHTML = icon(iconName, 17);
     const texts = el("span", "hud-stat-texts", tile);
     el("span", "hud-stat-label", texts, label);
-    return el("span", "hud-stat-value", texts, "—");
+    const value = el("span", "hud-stat-value", texts, "—");
+    return { value, iconEl };
   };
-  const moveValue = makeTile("👢", "Ход");
-  const resourceValue = makeTile("🔮", "Ресурс");
-  const initiativeValue = makeTile("⚡", "Инициатива");
-  const threatValue = makeTile("🎯", "Агро на себе");
+  const moveTile = makeTile("boot", "Ход");
+  const resourceTile = makeTile("mana", "Ресурс");
+  const initiativeTile = makeTile("energy", "Инициатива");
+  const threatTile = makeTile("target", "Агро на себе");
+  const moveValue = moveTile.value;
+  const resourceValue = resourceTile.value;
+  const initiativeValue = initiativeTile.value;
+  const threatValue = threatTile.value;
 
   const chips = el("div", "hud-chips", panel);
   const chipAction = el("span", "hud-chip", chips, "Действие");
@@ -400,7 +466,12 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): Hud {
       }
       const go = el("button", "hud-end-turn hud-tavern-go", body, "⚔️ В бой!") as HTMLButtonElement;
       go.type = "button";
+      attachTooltip(go, () => `<b>Начать забег</b><br>«${view.dungeonName}», сложность ${tavernDifficulty}: ${(view.difficultyInfo[tavernDifficulty]?.rooms ?? 3) + 1} комнат(ы) с боссом, награды ×${view.difficultyInfo[tavernDifficulty]?.rewardMult ?? 1}.`);
       go.addEventListener("click", () => callbacks.onStartDungeon(tavernDifficulty));
+      const rest = el("button", "hud-tavern-rest", body, "🔥 Отдохнуть у очага") as HTMLButtonElement;
+      rest.type = "button";
+      attachTooltip(rest, "<b>Отдохнуть у очага</b><br>Полностью восстанавливает HP и ресурс-ману обоих героев, снимает боевые дебаффы и pending-баффы. Кулдауны сбрасываются со стартом следующего боя.");
+      rest.addEventListener("click", () => callbacks.onRestAtTavern());
     } else if (tavernTab === "heroes") {
       for (const hero of view.heroes) {
         const card = el("div", "hud-tavern-hero-card", body);
@@ -679,6 +750,7 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): Hud {
     hpFill.className = `hud-hp-fill is-${active.team}`;
     moveValue.textContent = `${active.movementLeft} / ${active.movementPerTurn}`;
     resourceValue.textContent = `${active.resource.current} / ${active.resource.max}`;
+    resourceTile.iconEl.innerHTML = icon(active.resource.kind === "mana" ? "mana" : "energy", 17);
     initiativeValue.textContent = String(active.initiative);
     threatValue.textContent = String(Math.max(0, ...Object.values(active.threat)));
     chipAction.classList.toggle("is-spent", !active.actionEconomy.actionAvailable);
@@ -690,7 +762,12 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): Hud {
     for (const status of active.statusEffects) {
       const label = STATUS_LABEL[status.id] ?? status.id;
       const detail = status.id === "shield" ? `${status.magnitude} · ${status.remainingTurns}х` : `${status.remainingTurns}х`;
-      el("span", `hud-chip hud-status-chip is-${status.id}`, statusChips, `${label} ${detail}`);
+      const chip = el("span", `hud-chip hud-status-chip is-${status.id}`, statusChips, "");
+      chip.innerHTML = `${icon(STATUS_ICON_NAME[status.id] ?? "star", 12)} ${label} ${detail}`;
+      const desc = STATUS_TOOLTIP_TEXT[status.id] ?? "Временное боевое состояние юнита.";
+      const magnitudeLine = status.id === "shield" ? `Запас щита: ${status.magnitude}.` : `Сила: ${status.magnitude}.`;
+      attachTooltip(chip, () => `<b>${label}</b><br>${desc}<br>${magnitudeLine} Осталось ходов: ${status.remainingTurns}.`);
+      chip.tabIndex = 0;
     }
 
     for (const abilityId of active.abilities) {
@@ -705,12 +782,23 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): Hud {
         cooldown > 0;
       btn.disabled = busy || unavailable;
       btn.classList.toggle("is-selected", selectedAbilityId === abilityId);
-      const iconBox = el("span", `hud-ability-icon ${abilityElementClass(state, abilityId)}`, btn, abilityIcon(abilityId));
-      void iconBox;
+      const iconBox = el("span", `hud-ability-icon ${abilityElementClass(state, abilityId)}`, btn, "");
+      iconBox.innerHTML = icon(abilityIconName(abilityId), 19);
       const texts = el("span", "hud-ability-texts", btn);
       el("span", "hud-ability-name", texts, def.name);
       el("span", "hud-ability-meta", texts, abilitySummary(state, abilityId));
       if (cooldown > 0) el("span", "hud-ability-meta hud-ability-cd", texts, `⏳ КД ${cooldown}`);
+      attachTooltip(btn, () => {
+        const lines = def.effects.map((e) => {
+          if (e.type === "damage") return `Урон ${e.amount} (${e.damageKind})${(def.areaRadius ?? 0) > 0 ? ` по площади ${def.areaRadius}` : ""}`;
+          if (e.type === "heal") return `Исцеляет ${e.amount} HP`;
+          if (e.type === "threat") return `Угроза +${e.amount}`;
+          if (e.type === "applyStatus") return `Статус ${e.statusId} (${e.magnitude}) на ${e.durationTurns} ход.`;
+          return `Поверхность ${e.surface} на ${e.durationTurns} ход.`;
+        });
+        const cdLine = cooldown > 0 ? `Перезарядка: осталось ${cooldown}` : def.cooldownTurns > 0 ? `Перезарядка: ${def.cooldownTurns} ход.` : "Без перезарядки";
+        return `<b>${def.name}</b><br>${abilitySummary(state, abilityId)}<br>${lines.join("<br>")}<br>${cdLine}${def.requiresLineOfSight ? "<br>Нужна прямая видимость" : ""}`;
+      });
       btn.addEventListener("click", () => {
         if (busy) return;
         callbacks.onSelectAbility(selectedAbilityId === abilityId ? null : abilityId);
@@ -954,6 +1042,7 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): Hud {
       chestPanel.remove();
       levelPanel.remove();
       tooltip.remove();
+      globalTooltip.remove();
       hintEl.remove();
       legend.remove();
     },

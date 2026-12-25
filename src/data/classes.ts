@@ -122,6 +122,15 @@ export const HERO_CLASSES: Readonly<Record<string, HeroClassDef>> = {
     abilities: [
       ability(
         {
+          id: "mage-staff-strike", name: "Удар посохом", actionCost: "action", resourceCost: 0, movementCost: 0,
+          cooldownTurns: 0, range: 1, target: "unit", requiresLineOfSight: false,
+          effects: [{ type: "damage", amount: 3, damageKind: "physical" }],
+        },
+        ["damage", "basic"],
+        [{ id: "heavy-staff", name: "Тяжёлый посох", text: "+2 к урону базовой атаки", damageDelta: 2 }],
+      ),
+      ability(
+        {
           id: "mage-fireball", name: "Огненный шар", actionCost: "action", resourceCost: 4, movementCost: 0,
           cooldownTurns: 2, range: 6, target: "tile", areaRadius: 1, requiresLineOfSight: true,
           effects: [
@@ -184,6 +193,15 @@ export const HERO_CLASSES: Readonly<Record<string, HeroClassDef>> = {
     abilities: [
       ability(
         {
+          id: "rogue-dagger", name: "Удар кинжалом", actionCost: "action", resourceCost: 0, movementCost: 0,
+          cooldownTurns: 0, range: 1, target: "unit", requiresLineOfSight: false,
+          effects: [{ type: "damage", amount: 4, damageKind: "physical" }],
+        },
+        ["damage", "basic"],
+        [{ id: "sharp-dagger", name: "Острое лезвие", text: "+2 к урону базовой атаки", damageDelta: 2 }],
+      ),
+      ability(
+        {
           id: "rogue-backstab", name: "Удар в спину", actionCost: "action", resourceCost: 2, movementCost: 0,
           cooldownTurns: 2, range: 1, target: "unit", requiresLineOfSight: false,
           effects: [{ type: "damage", amount: 9, damageKind: "physical" }],
@@ -241,6 +259,18 @@ export const HERO_CLASSES: Readonly<Record<string, HeroClassDef>> = {
     abilities: [
       ability(
         {
+          id: "hunter-bowshot", name: "Выстрел из лука", actionCost: "action", resourceCost: 0, movementCost: 0,
+          cooldownTurns: 0, range: 6, target: "unit", requiresLineOfSight: true,
+          effects: [{ type: "damage", amount: 4, damageKind: "physical" }],
+        },
+        ["damage", "basic", "ranged"],
+        [
+          { id: "keen-arrows", name: "Острые стрелы", text: "+2 к урону базовой атаки", damageDelta: 2 },
+          { id: "far-bow", name: "Дальний лук", text: "+1 к дальности", rangeDelta: 1 },
+        ],
+      ),
+      ability(
+        {
           id: "hunter-aimed", name: "Прицельный выстрел", actionCost: "action", resourceCost: 2, movementCost: 0,
           cooldownTurns: 0, range: 6, target: "unit", requiresLineOfSight: true,
           effects: [{ type: "damage", amount: 6, damageKind: "physical" }],
@@ -289,3 +319,15 @@ export const HERO_CLASSES: Readonly<Record<string, HeroClassDef>> = {
 };
 
 export const HERO_CLASS_IDS = Object.keys(HERO_CLASSES);
+
+/**
+ * Mandatory free basic weapon attack per class (cost 0, no cooldown):
+ * always available even at 0 resource, learned from level 1, and never
+ * offered in the level-up draft's learn column (already known).
+ */
+export const BASIC_ATTACK_BY_CLASS: Readonly<Record<string, string>> = {
+  warrior: "warrior-sword",
+  mage: "mage-staff-strike",
+  rogue: "rogue-dagger",
+  hunter: "hunter-bowshot",
+};

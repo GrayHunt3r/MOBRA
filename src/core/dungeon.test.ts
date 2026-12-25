@@ -266,4 +266,79 @@ const ITEM_BY_ID = new Map(ITEMS.map((i) => [i.id, i] as const));
   console.log("ok: meta/run persistence round-trips, corrupt data is safe");
 }
 
+// --- Basic weapon attacks (free, always available) + no passive regen ------
+
+import { createArena, createCombatState, stepCombat } from "./combat.js";
+import { BASIC_ATTACK_BY_CLASS, HERO_CLASSES } from "../data/classes.js";
+import type { Unit } from "./types.js";
+
+function mkUnit(partial: Partial<Unit> & Pick<Unit, "id" | "team" | "pos" | "initiative">): Unit {
+  return {
+    name: partial.id,
+    maxHp: 20,
+    hp: 20,
+    armor: 0,
+    resource: { kind: "mana", current: 5, max: 10 },
+    movementPerTurn: 5,
+    movementLeft: 5,
+    actionEconomy: { actionAvailable: true, bonusActionAvailable: true, reactionAvailable: true },
+    threat: {},
+    cooldowns: {},
+    abilities: [],
+    statusEffects: [],
+    ...partial,
+  };
+}
+
+{
+  for (const classId of ["warrior", "mage", "rogue", "hunter"] as const) {
+    const cls = HERO_CLASSES[classId];
+    assert.ok(cls, `class ${classId} exists`);
+    const basicId = BASIC_ATTACK_BY_CLASS[classId] as string;
+    const entry = cls.abilities.find((a) => a.id === basicId);
+    assert.ok(entry, `${classId} has a basic attack (${basicId})`);
+    const def = entry.definition;
+    assert.equal(def.resourceCost, 0, `${classId} basic attack is free`);
+    assert.equal(def.actionCost, "action");
+    assert.equal(def.cooldownTurns, 0, `${classId} basic attack has no cooldown`);
+
+    // Starter kit includes the basic attack, and the level-up draft never offers it as "new".
+    const hero = createHero("p1", "hero-1", "Тест", cls);
+    assert.equal(hero.learnedSkills[0], basicId, `${classId} starts with its basic attack`);
+    const draft = generateLevelUpDraft(31337, hero, cls);
+    assert.ok(
+      draft.learn.every((o) => !(o.kind === "learn" && o.abilityId === basicId)),
+      `${classId} basic attack does not occupy a draft learn slot`,
+    );
+
+    // At 0 resource the basic attack still lands (melee adjacent / hunter at range 3).
+    const heroUnit = mkUnit({
+      id: "hero", team: "player", pos: { x: 1, y: 1 }, initiative: 20,
+      resource: { kind: cls.resourceKind, current: 0, max: cls.resourceMax },
+      abilities: [basicId],
+    });
+    const enemyPos = classId === "hunter" ? { x: 4, y: 1 } : { x: 2, y: 1 };
+    const enemy = mkUnit({ id: "goblin-0", team: "enemy", pos: enemyPos, initiative: 10 });
+    const s = createCombatState(createArena(), [heroUnit, enemy], [def]);
+    assert.equal(s.activeUnitId, "hero");
+    const hit = stepCombat(s, { type: "USE_ABILITY", unitId: "hero", abilityId: basicId, target: enemyPos });
+    const dmg = hit.events.find((e) => e.type === "DAMAGE_DEALT");
+    assert.ok(dmg?.type === "DAMAGE_DEALT" && dmg.amount > 0, `${classId} basic attack hits at 0 resource`);
+    assert.equal(hit.nextState.units["hero"]?.resource.current, 0, "basic attack spends nothing");
+  }
+
+  // No passive resource regeneration in combat: a full round leaves resource untouched.
+  const knight = mkUnit({
+    id: "knight", team: "player", pos: { x: 1, y: 1 }, initiative: 20,
+    resource: { kind: "mana", current: 3, max: 10 },
+  });
+  const goblin = mkUnit({ id: "goblin", team: "enemy", pos: { x: 8, y: 8 }, initiative: 10 });
+  let s = createCombatState(createArena(), [knight, goblin], []);
+  s = stepCombat(s, { type: "END_TURN", unitId: "knight" }).nextState;
+  s = stepCombat(s, { type: "END_TURN", unitId: "goblin" }).nextState;
+  assert.equal(s.activeUnitId, "knight");
+  assert.equal(s.units["knight"]?.resource.current, 3, "resource does NOT passively regenerate between turns");
+  console.log("ok: free basic attacks for all 4 classes at 0 resource; no passive regen");
+}
+
 console.log("\nAll dungeon/progression tests passed.");

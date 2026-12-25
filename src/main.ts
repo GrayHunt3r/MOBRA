@@ -49,7 +49,7 @@ import {
 } from "./core/quests.js";
 import { createSaveStore, type MetaSave, type RunSave } from "./core/save.js";
 import { createRoomCombatState, createDemoCombatState } from "./data/demoBattle.js";
-import { HERO_CLASSES } from "./data/classes.js";
+import { BASIC_ATTACK_BY_CLASS, HERO_CLASSES } from "./data/classes.js";
 import { ITEM_BY_ID, SHOP_ITEMS } from "./data/items.js";
 import { GOBLIN_MINES, QUEST_POOL } from "./data/dungeonContent.js";
 import { BattleScene } from "./render/scene.js";
@@ -105,6 +105,22 @@ const appContainer: HTMLElement = container;
 // --- Persistent state (meta + active run) -----------------------------------
 const saveStore = createSaveStore(window.localStorage);
 let meta: MetaSave = saveStore.loadMeta();
+// Migration: heroes saved before basic attacks existed learn theirs now.
+{
+  let migrated = false;
+  meta = {
+    ...meta,
+    heroes: meta.heroes.map((h) => {
+      const basic = BASIC_ATTACK_BY_CLASS[h.classId];
+      if (basic && !h.learnedSkills.includes(basic)) {
+        migrated = true;
+        return { ...h, learnedSkills: [basic, ...h.learnedSkills] };
+      }
+      return h;
+    }),
+  };
+  if (migrated) saveStore.saveMeta(meta);
+}
 let runSave: RunSave | null = saveStore.loadRun();
 let run: DungeonRun | null = null;
 
@@ -222,6 +238,7 @@ const hud = createHud(document.body, {
   onClaimQuest: (questId) => claimQuestById(questId),
   onAssignChest: (itemId, heroId) => assignChestItem(itemId, heroId),
   onLevelChoice: (heroId, choice) => pickLevelChoice(heroId, choice),
+  onRestAtTavern: () => restAtTavern(),
   onResetMeta: () => {
     meta = { ...meta, gold: 250, gems: 15 };
     saveStore.saveMeta(meta);
@@ -280,6 +297,13 @@ function normalizeQuests(): MetaSave["quests"] {
   );
 }
 
+/** Full rest at the hearth: HP and resource restored, pending battle buffs cleared. */
+function restAtTavern(): void {
+  sfx.play("heal");
+  replaceHeroes(meta.heroes.map((h) => ({ ...h, currentHp: heroMaxHp(h), pendingStatuses: [] })));
+  hud.showTavern(tavernView());
+}
+
 function tavernView() {
   return {
     heroes: meta.heroes.map((hero) => {
@@ -295,8 +319,8 @@ function tavernView() {
         xpToNext: xpToNextLevel(hero.level),
         currentHp: hero.currentHp,
         maxHp: derived?.maxHp ?? hero.currentHp,
-        statsLine: derived
-          ? `Броня ${derived.armor} · Урон +${derived.damageBonus} · Ход +${derived.movementBonus}`
+        statsLine: derived && cls
+          ? `Броня ${derived.armor} · Урон +${derived.damageBonus} · Ход +${derived.movementBonus} · ${cls.resourceKind === "mana" ? "Мана" : "Энергия"} ${cls.resourceMax + derived.resourceMaxBonus}/${cls.resourceMax + derived.resourceMaxBonus}`
           : "",
         equipment: hero.equipment
           .map((id) => ITEM_BY_ID.get(id))

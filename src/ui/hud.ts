@@ -11,6 +11,9 @@
  * main.ts validates everything through stepCombat / dry-runs.
  * Gold/gems are a light UI meta-profile (localStorage), awarded on victory.
  */
+import { describeItemEffect, rollForItem, type LootItemDef } from "../core/loot.js";
+import type { DraftOption } from "../core/progression.js";
+import type { QuestDef, QuestState } from "../core/quests.js";
 import type { AbilityId, CombatState, Unit, UnitId } from "../core/types.js";
 import "./hud.css";
 
@@ -23,6 +26,63 @@ export interface HudCallbacks {
   onFocusUnit: (unitId: UnitId) => void;
   onMoveMode: () => void;
   onAbilityShortcut: () => void;
+  onChooseRoom: (roomIndex: number) => void;
+  onPickLoot: (itemId: string) => void;
+  onNewRun: () => void;
+  onCreateHeroes: (specs: readonly { name: string; classId: string }[]) => void;
+  onStartDungeon: (difficulty: number) => void;
+  onEquip: (heroId: string, itemId: string) => void;
+  onUnequip: (heroId: string, itemId: string) => void;
+  onUsePotion: (heroId: string, itemId: string) => void;
+  onBuy: (itemId: string) => void;
+  onSell: (itemId: string) => void;
+  onAcceptQuest: (questId: string) => void;
+  onClaimQuest: (questId: string) => void;
+  onAssignChest: (itemId: string, heroId: string | null) => void;
+  onLevelChoice: (heroId: string, choice: DraftOption) => void;
+  onResetMeta: () => void;
+}
+
+export interface TavernHeroView {
+  readonly id: string;
+  readonly name: string;
+  readonly className: string;
+  readonly icon: string;
+  readonly level: number;
+  readonly xp: number;
+  readonly xpToNext: number;
+  readonly currentHp: number;
+  readonly maxHp: number;
+  readonly statsLine: string;
+  readonly equipment: readonly LootItemDef[];
+  readonly skills: readonly string[];
+}
+
+export interface TavernView {
+  readonly heroes: readonly TavernHeroView[];
+  readonly stash: readonly LootItemDef[];
+  readonly shop: readonly LootItemDef[];
+  readonly quests: readonly { def: QuestDef; state: QuestState }[];
+  readonly gold: number;
+  readonly gems: number;
+  readonly dungeonName: string;
+  readonly difficultyInfo: Readonly<Record<number, { rooms: number; rewardMult: number }>>;
+}
+
+export interface RunMapRoomView {
+  readonly index: number;
+  readonly kind: "combat" | "elite" | "shrine" | "boss";
+  readonly state: "done" | "current" | "locked";
+}
+
+export interface RunMapPartySummary {
+  readonly id: string;
+  readonly name: string;
+  readonly level: number;
+  readonly xp: number;
+  readonly xpToNext: number;
+  readonly currentHp: number;
+  readonly maxHp: number;
 }
 
 export interface Hud {
@@ -31,7 +91,20 @@ export interface Hud {
   setMuted(muted: boolean): void;
   showUnitTooltip(unit: Unit, state: CombatState, clientX: number, clientY: number): void;
   hideUnitTooltip(): void;
-  addMetaRewards(gold: number, gems: number): void;
+  setMeta(gold: number, gems: number): void;
+  showCreateScreen(classes: readonly { id: string; name: string; icon: string; title: string }[]): void;
+  hideCreateScreen(): void;
+  showTavern(view: TavernView): void;
+  hideTavern(): void;
+  showChest(view: { title: string; subtitle: string; items: readonly LootItemDef[]; heroes: readonly { id: string; name: string; icon: string }[]; seed: number }): void;
+  hideChest(): void;
+  showLevelUp(view: { heroId: string; heroName: string; heroIcon: string; learn: readonly { option: DraftOption; title: string; text: string }[]; upgrade: readonly { option: DraftOption; title: string; text: string }[] }): void;
+  hideLevelUp(): void;
+  showRunMap(view: { seedInput: string; rooms: readonly RunMapRoomView[]; party: readonly RunMapPartySummary[] }): void;
+  hideRunMap(): void;
+  showLootScreen(view: { title: string; subtitle: string; items: readonly LootItemDef[] }): void;
+  hideLootScreen(): void;
+  setBannerSuppressed(suppressed: boolean): void;
   dispose(): void;
 }
 
@@ -67,40 +140,13 @@ const OUTCOME_TEXT: Record<string, { title: string; sub: string }> = {
   draw: { title: "Ничья", sub: "Обе партии уничтожены." },
 };
 
-const META_KEY = "mobra-meta";
 const SPEED_STEPS = [1, 2, 4] as const;
-
-interface MetaProfile {
-  gold: number;
-  gems: number;
-}
-
-function loadMeta(): MetaProfile {
-  try {
-    const raw = window.localStorage.getItem(META_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<MetaProfile>;
-      return { gold: parsed.gold ?? 250, gems: parsed.gems ?? 15 };
-    }
-  } catch {
-    // ignore
-  }
-  return { gold: 250, gems: 15 };
-}
-
-function saveMeta(meta: MetaProfile): void {
-  try {
-    window.localStorage.setItem(META_KEY, JSON.stringify(meta));
-  } catch {
-    // ignore
-  }
-}
 
 /** Cosmetic role from the unit's kit (avatar/emoji only). */
 export function unitAvatar(unit: Unit): string {
-  if (unit.abilities.some((a) => a === "fireball" || a === "arcane-bolt")) return "🧙";
+  if (unit.abilities.some((a) => a.includes("fireball") || a.includes("arcane-bolt"))) return "🧙";
   if (unit.team === "enemy") return "👺";
-  if (unit.abilities.includes("sword-strike")) return "🛡️";
+  if (unit.abilities.some((a) => a.includes("sword-strike"))) return "🛡️";
   return "🧑";
 }
 
@@ -158,7 +204,8 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): Hud {
   let lastMessage = "";
   let selectedAbilityId: AbilityId | null = null;
   let speedIndex = 0;
-  let meta: MetaProfile = loadMeta();
+  let goldDisplay = 250;
+  let gemsDisplay = 15;
 
   /* ---------------- Top bar ---------------- */
   const topbar = el("div", "hud-topbar", root);
@@ -215,8 +262,7 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): Hud {
   const resetMetaBtn = el("button", "hud-settings-reset", settings, "Сбросить золото и кристаллы") as HTMLButtonElement;
   resetMetaBtn.type = "button";
   resetMetaBtn.addEventListener("click", () => {
-    meta = { gold: 250, gems: 15 };
-    saveMeta(meta);
+    callbacks.onResetMeta();
     render();
   });
   gearBtn.addEventListener("click", () => {
@@ -286,6 +332,159 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): Hud {
     speedBtn.textContent = `${mult}× ▶▶`;
     callbacks.onSpeedChange(mult);
   });
+
+  const newRunBtn = el("button", "hud-newrun-btn", objectives, "↻ Новый забег") as HTMLButtonElement;
+  newRunBtn.type = "button";
+  newRunBtn.addEventListener("click", () => callbacks.onNewRun());
+
+  /* ---------------- Run map + loot/shrine screens ---------------- */
+  const mapPanel = el("div", "hud-map-panel", root);
+  mapPanel.style.display = "none";
+  const lootPanel = el("div", "hud-loot-panel", root);
+  lootPanel.style.display = "none";
+  let bannerSuppressed = false;
+
+  /* ---------------- Create-heroes / tavern / chest / level-up screens ---------------- */
+  const createPanel = el("div", "hud-screen-panel", root);
+  createPanel.style.display = "none";
+  const tavernPanel = el("div", "hud-screen-panel hud-tavern-panel", root);
+  tavernPanel.style.display = "none";
+  const chestPanel = el("div", "hud-screen-panel", root);
+  chestPanel.style.display = "none";
+  const levelPanel = el("div", "hud-screen-panel", root);
+  levelPanel.style.display = "none";
+  let tavernTab: "dungeon" | "heroes" | "market" | "quests" = "dungeon";
+  let tavernDifficulty = 1;
+  let tavernViewCache: TavernView | null = null;
+  const createSelections: { name: string; classId: string }[] = [
+    { name: "", classId: "warrior" },
+    { name: "", classId: "mage" },
+  ];
+  const chestRolls = new Map<string, number>();
+
+  function renderTavernContent(): void {
+    const view = tavernViewCache;
+    tavernPanel.replaceChildren();
+    if (!view) return;
+    el("div", "hud-screen-title", tavernPanel, "🏰 Таверна «Последний приют»");
+    el("div", "hud-screen-sub", tavernPanel, `🪙 ${view.gold} · 💎 ${view.gems} · Забегов: ${view.heroes.length > 0 ? "—" : "0"}`);
+    const tabs = el("div", "hud-tavern-tabs", tavernPanel);
+    const TAB_DEFS: readonly { id: typeof tavernTab; label: string }[] = [
+      { id: "dungeon", label: "Подземелье" },
+      { id: "heroes", label: "Герои и тайник" },
+      { id: "market", label: "Рынок" },
+      { id: "quests", label: "Доска заданий" },
+    ];
+    for (const tab of TAB_DEFS) {
+      const btn = el("button", `hud-tab-btn${tavernTab === tab.id ? " is-active" : ""}`, tabs, tab.label) as HTMLButtonElement;
+      btn.type = "button";
+      btn.addEventListener("click", () => {
+        tavernTab = tab.id;
+        renderTavernContent();
+      });
+    }
+    const body = el("div", "hud-tavern-body", tavernPanel);
+
+    if (tavernTab === "dungeon") {
+      el("div", "hud-dungeon-name", body, `⛏ ${view.dungeonName}`);
+      const diffRow = el("div", "hud-diff-row", body);
+      for (const d of [1, 2, 3] as const) {
+        const info = view.difficultyInfo[d];
+        const btn = el("button", `hud-diff-btn${tavernDifficulty === d ? " is-active" : ""}`, diffRow, `Сложность ${d}`) as HTMLButtonElement;
+        btn.type = "button";
+        el("span", "hud-diff-meta", btn, info ? `${info.rooms + 1} комнат · награды ×${info.rewardMult}` : "");
+        btn.addEventListener("click", () => {
+          tavernDifficulty = d;
+          renderTavernContent();
+        });
+      }
+      const go = el("button", "hud-end-turn hud-tavern-go", body, "⚔️ В бой!") as HTMLButtonElement;
+      go.type = "button";
+      go.addEventListener("click", () => callbacks.onStartDungeon(tavernDifficulty));
+    } else if (tavernTab === "heroes") {
+      for (const hero of view.heroes) {
+        const card = el("div", "hud-tavern-hero-card", body);
+        el("span", "hud-party-avatar", card, hero.icon);
+        const texts = el("span", "hud-party-texts", card);
+        el("span", "hud-party-name", texts, `${hero.name} · ${hero.className} · уровень ${hero.level}`);
+        el("span", "hud-ability-meta", texts, `❤️ ${hero.currentHp}/${hero.maxHp} · ${hero.statsLine}`);
+        const xpBar = el("span", "hud-party-xpbar", texts);
+        const xpFill = el("span", "hud-party-xpfill", xpBar);
+        xpFill.style.width = `${Math.min(100, (hero.xp / Math.max(1, hero.xpToNext)) * 100)}%`;
+        el("span", "hud-ability-meta", texts, `Навыки: ${hero.skills.join(", ") || "—"}`);
+        const eqRow = el("div", "hud-tavern-eq", texts);
+        if (hero.equipment.length === 0) el("span", "hud-ability-meta", eqRow, "Экипировка пуста");
+        for (const item of hero.equipment) {
+          const chip = el("button", "hud-mini-btn", eqRow, `${item.icon} ${item.name} · в тайник`) as HTMLButtonElement;
+          chip.type = "button";
+          chip.addEventListener("click", () => callbacks.onUnequip(hero.id, item.id));
+        }
+      }
+      el("div", "hud-section-title", body, "🎒 Тайник");
+      if (view.stash.length === 0) el("div", "hud-ability-meta", body, "Пусто — трофеи из данжа появятся здесь.");
+      for (const item of view.stash) {
+        const row = el("div", "hud-stash-row", body);
+        el("span", "", row, `${item.icon} ${item.name} — ${describeItemEffect(item)}`);
+        const actions = el("span", "hud-stash-actions", row);
+        for (const hero of view.heroes) {
+          const btn = el("button", "hud-mini-btn", actions, item.slot === "potion" ? `🧪 ${hero.name}` : `⚔️ ${hero.name}`) as HTMLButtonElement;
+          btn.type = "button";
+          btn.title = item.slot === "potion" ? "Выпить" : "Экипировать";
+          btn.addEventListener("click", () => {
+            if (item.slot === "potion") callbacks.onUsePotion(hero.id, item.id);
+            else callbacks.onEquip(hero.id, item.id);
+          });
+        }
+      }
+    } else if (tavernTab === "market") {
+      el("div", "hud-section-title", body, `Рынок · у вас 🪙 ${view.gold}`);
+      const grid = el("div", "hud-market-grid", body);
+      for (const item of view.shop) {
+        const card = el("div", "hud-loot-card hud-market-card", grid);
+        el("span", "hud-loot-icon", card, item.icon);
+        el("span", "hud-loot-name", card, item.name);
+        el("span", `hud-loot-rarity is-${item.rarity}`, card, item.rarity === "epic" ? "Эпический" : item.rarity === "rare" ? "Редкий" : "Обычный");
+        el("span", "hud-loot-effect", card, describeItemEffect(item));
+        const buy = el("button", "hud-end-turn hud-market-buy", card, `Купить · 🪙${item.price}`) as HTMLButtonElement;
+        buy.type = "button";
+        buy.disabled = view.gold < item.price;
+        buy.addEventListener("click", () => callbacks.onBuy(item.id));
+      }
+      el("div", "hud-section-title", body, "Продажа из тайника (полцены)");
+      for (const item of view.stash) {
+        const row = el("div", "hud-stash-row", body);
+        el("span", "", row, `${item.icon} ${item.name}`);
+        const sell = el("button", "hud-mini-btn", row, `Продать · 🪙${Math.floor(item.price / 2)}`) as HTMLButtonElement;
+        sell.type = "button";
+        sell.addEventListener("click", () => callbacks.onSell(item.id));
+      }
+    } else {
+      for (const { def, state: q } of view.quests) {
+        const card = el("div", "hud-quest-card", body);
+        el("div", "hud-quest-title", card, q.status === "done" ? "✓ " : "📜 " + def.title);
+        el("div", "hud-ability-meta", card, def.description);
+        const goalCount = def.goal.type === "boss" ? 1 : def.goal.count;
+        const bar = el("div", "hud-hp-bar", card);
+        const fill = el("div", "hud-hp-fill", bar);
+        fill.style.width = `${Math.min(100, (q.progress / Math.max(1, goalCount)) * 100)}%`;
+        const btn = el("button", "hud-mini-btn hud-quest-btn", card) as HTMLButtonElement;
+        btn.type = "button";
+        if (q.status === "available") {
+          btn.textContent = "Взять задание";
+          btn.addEventListener("click", () => callbacks.onAcceptQuest(def.id));
+        } else if (q.status === "active") {
+          btn.textContent = `Выполнено ${q.progress}/${goalCount}`;
+          btn.disabled = true;
+        } else if (q.status === "ready") {
+          btn.textContent = `Сдать · награда 🪙${def.reward.gold}`;
+          btn.addEventListener("click", () => callbacks.onClaimQuest(def.id));
+        } else {
+          btn.textContent = "Выполнено ✓";
+          btn.disabled = true;
+        }
+      }
+    }
+  }
 
   /* ---------------- Bottom-left squad portraits ---------------- */
   const squad = el("div", "hud-squad", root);
@@ -404,7 +603,7 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): Hud {
     if (!state) return;
 
     /* top bar + banner */
-    if (state.outcome !== "inProgress") {
+    if (state.outcome !== "inProgress" && !bannerSuppressed) {
       const text = OUTCOME_TEXT[state.outcome];
       banner.style.display = "flex";
       banner.className = `hud-end-banner is-${state.outcome}`;
@@ -418,8 +617,8 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): Hud {
     const partyHp = playerUnits.reduce((sum, u) => sum + Math.max(0, u.hp), 0);
     const partyMax = playerUnits.reduce((sum, u) => sum + u.maxHp, 0);
     partyHpEl.textContent = `${partyHp} / ${partyMax}`;
-    goldEl.textContent = String(meta.gold);
-    gemsEl.textContent = String(meta.gems);
+    goldEl.textContent = String(goldDisplay);
+    gemsEl.textContent = String(gemsDisplay);
 
     /* objectives */
     const enemies = Object.values(state.units).filter((u) => u.team === "enemy");
@@ -559,10 +758,185 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): Hud {
     hideUnitTooltip(): void {
       tooltip.style.display = "none";
     },
-    addMetaRewards(gold: number, gems: number): void {
-      meta = { gold: meta.gold + gold, gems: meta.gems + gems };
-      saveMeta(meta);
+    setMeta(gold: number, gems: number): void {
+      goldDisplay = gold;
+      gemsDisplay = gems;
       render();
+    },
+    showRunMap(view): void {
+      mapPanel.replaceChildren();
+      el("div", "hud-map-title", mapPanel, "🗺 Карта забега");
+      el("div", "hud-map-seed", mapPanel, `Сид: ${view.seedInput}`);
+      const nodes = el("div", "hud-map-nodes", mapPanel);
+      const KIND_ICON: Record<string, string> = { combat: "⚔️", elite: "⭐", shrine: "⛩️", boss: "👑" };
+      const KIND_LABEL: Record<string, string> = { combat: "Бой", elite: "Элита", shrine: "Святилище", boss: "Босс" };
+      view.rooms.forEach((room, i) => {
+        if (i > 0) el("span", "hud-map-arrow", nodes, "→");
+        const node = el("button", `hud-map-node is-${room.state}`, nodes) as HTMLButtonElement;
+        node.type = "button";
+        node.disabled = room.state !== "current";
+        el("span", "hud-map-node-icon", node, room.state === "done" ? "✓" : (KIND_ICON[room.kind] ?? "⚔️"));
+        el("span", "hud-map-node-label", node, KIND_LABEL[room.kind] ?? room.kind);
+        node.addEventListener("click", () => callbacks.onChooseRoom(room.index));
+      });
+      el("div", "hud-section-title", mapPanel, "Отряд");
+      for (const member of view.party) {
+        const row = el("div", "hud-party-row", mapPanel);
+        el("span", "hud-party-avatar", row, member.id === "mage" ? "🧙" : "🛡️");
+        const texts = el("span", "hud-party-texts", row);
+        el("span", "hud-party-name", texts, `${member.name} · уровень ${member.level}`);
+        const xpBar = el("span", "hud-party-xpbar", texts);
+        const xpFill = el("span", "hud-party-xpfill", xpBar);
+        xpFill.style.width = `${Math.min(100, (member.xp / Math.max(1, member.xpToNext)) * 100)}%`;
+        el("span", "hud-party-hp", row, `❤️ ${member.currentHp}/${member.maxHp}`);
+      }
+      const newRun = el("button", "hud-end-turn hud-map-newrun", mapPanel, "↻ Новый забег") as HTMLButtonElement;
+      newRun.type = "button";
+      newRun.addEventListener("click", () => callbacks.onNewRun());
+      mapPanel.style.display = "block";
+    },
+    hideRunMap(): void {
+      mapPanel.style.display = "none";
+    },
+    showLootScreen(view): void {
+      lootPanel.replaceChildren();
+      el("div", "hud-loot-title", lootPanel, view.title);
+      el("div", "hud-loot-sub", lootPanel, view.subtitle);
+      const cards = el("div", "hud-loot-cards", lootPanel);
+      for (const item of view.items) {
+        const card = el("button", `hud-loot-card is-${item.rarity}`, cards) as HTMLButtonElement;
+        card.type = "button";
+        el("span", "hud-loot-icon", card, item.icon);
+        el("span", "hud-loot-name", card, item.name);
+        el("span", `hud-loot-rarity is-${item.rarity}`, card, item.rarity === "epic" ? "Эпический" : item.rarity === "rare" ? "Редкий" : "Обычный");
+        el("span", "hud-loot-effect", card, describeItemEffect(item));
+        card.addEventListener("click", () => callbacks.onPickLoot(item.id));
+      }
+      lootPanel.style.display = "block";
+    },
+    hideLootScreen(): void {
+      lootPanel.style.display = "none";
+    },
+    setBannerSuppressed(suppressed: boolean): void {
+      bannerSuppressed = suppressed;
+      if (suppressed) banner.style.display = "none";
+      render();
+    },
+    showCreateScreen(classes): void {
+      createPanel.replaceChildren();
+      el("div", "hud-screen-title", createPanel, "⚔️ Создание отряда");
+      el("div", "hud-screen-sub", createPanel, "Два героя отправятся в подземелье. Имена можно поменять.");
+      const forms = el("div", "hud-create-forms", createPanel);
+      createSelections.forEach((sel, slot) => {
+        const form = el("div", "hud-create-form", forms);
+        el("div", "hud-create-slot", form, `Герой ${slot + 1}`);
+        const input = document.createElement("input");
+        input.className = "hud-create-name";
+        input.placeholder = slot === 0 ? "Имя воина…" : "Имя мага…";
+        input.value = sel.name;
+        input.addEventListener("input", () => {
+          sel.name = input.value;
+        });
+        form.append(input);
+        const classRow = el("div", "hud-class-row", form);
+        for (const cls of classes) {
+          const chip = el("button", `hud-class-chip${sel.classId === cls.id ? " is-active" : ""}`, classRow) as HTMLButtonElement;
+          chip.type = "button";
+          el("span", "hud-class-chip-icon", chip, cls.icon);
+          el("span", "hud-class-chip-name", chip, cls.name);
+          el("span", "hud-class-chip-title", chip, cls.title);
+          chip.addEventListener("click", () => {
+            sel.classId = cls.id;
+            this.showCreateScreen(classes);
+          });
+        }
+      });
+      const createBtn = el("button", "hud-end-turn hud-create-btn", createPanel, "Создать отряд") as HTMLButtonElement;
+      createBtn.type = "button";
+      createBtn.addEventListener("click", () => {
+        callbacks.onCreateHeroes(createSelections.map((s, i) => ({
+          name: s.name.trim() || (i === 0 ? classes[0]?.name ?? "Герой" : "Герой"),
+          classId: s.classId,
+        })));
+      });
+      createPanel.style.display = "block";
+    },
+    hideCreateScreen(): void {
+      createPanel.style.display = "none";
+    },
+    showTavern(view): void {
+      tavernViewCache = view;
+      goldDisplay = view.gold;
+      gemsDisplay = view.gems;
+      renderTavernContent();
+      tavernPanel.style.display = "block";
+    },
+    hideTavern(): void {
+      tavernPanel.style.display = "none";
+    },
+    showChest(view): void {
+      chestPanel.replaceChildren();
+      chestRolls.clear();
+      el("div", "hud-screen-title", chestPanel, "🎁 Сундук");
+      el("div", "hud-screen-sub", chestPanel, view.subtitle);
+      const cards = el("div", "hud-loot-cards", chestPanel);
+      for (const item of view.items) {
+        const card = el("div", `hud-loot-card is-${item.rarity}`, cards);
+        el("span", "hud-loot-icon", card, item.icon);
+        el("span", "hud-loot-name", card, item.name);
+        el("span", `hud-loot-rarity is-${item.rarity}`, card, item.rarity === "epic" ? "Эпический" : item.rarity === "rare" ? "Редкий" : "Обычный");
+        el("span", "hud-loot-effect", card, describeItemEffect(item));
+        for (const hero of view.heroes) {
+          const rollKey = `${item.id}:${hero.id}`;
+          const rollBtn = el("button", "hud-mini-btn hud-chest-roll", card) as HTMLButtonElement;
+          rollBtn.type = "button";
+          rollBtn.textContent = `${hero.icon} 🎲 Ролл`;
+          rollBtn.addEventListener("click", () => {
+            const value = rollForItem(view.seed, item.id, hero.id);
+            chestRolls.set(rollKey, value);
+            rollBtn.textContent = `${hero.icon} 🎲 ${value}`;
+            rollBtn.disabled = true;
+          });
+          const takeBtn = el("button", "hud-mini-btn", card, `${hero.icon} Взять`) as HTMLButtonElement;
+          takeBtn.type = "button";
+          takeBtn.addEventListener("click", () => callbacks.onAssignChest(item.id, hero.id));
+        }
+        const stashBtn = el("button", "hud-mini-btn", card, "🎒 В тайник") as HTMLButtonElement;
+        stashBtn.type = "button";
+        stashBtn.addEventListener("click", () => callbacks.onAssignChest(item.id, null));
+      }
+      chestPanel.style.display = "block";
+    },
+    hideChest(): void {
+      chestPanel.style.display = "none";
+    },
+    showLevelUp(view): void {
+      levelPanel.replaceChildren();
+      el("div", "hud-screen-title", levelPanel, "⭐ Повышение уровня!");
+      el("div", "hud-screen-sub", levelPanel, `${view.heroIcon} ${view.heroName} стал сильнее. Выберите одно новое умение и одно улучшение:`);
+      const cols = el("div", "hud-level-cols", levelPanel);
+      const colLearn = el("div", "hud-level-col", cols);
+      el("div", "hud-section-title", colLearn, "Новое умение");
+      for (const opt of view.learn) {
+        const card = el("button", "hud-loot-card hud-level-card", colLearn) as HTMLButtonElement;
+        card.type = "button";
+        el("span", "hud-loot-name", card, opt.title);
+        el("span", "hud-loot-effect", card, opt.text);
+        card.addEventListener("click", () => callbacks.onLevelChoice(view.heroId, opt.option));
+      }
+      const colUp = el("div", "hud-level-col", cols);
+      el("div", "hud-section-title", colUp, "Улучшение изученного");
+      for (const opt of view.upgrade) {
+        const card = el("button", "hud-loot-card hud-level-card", colUp) as HTMLButtonElement;
+        card.type = "button";
+        el("span", "hud-loot-name", card, opt.title);
+        el("span", "hud-loot-effect", card, opt.text);
+        card.addEventListener("click", () => callbacks.onLevelChoice(view.heroId, opt.option));
+      }
+      levelPanel.style.display = "block";
+    },
+    hideLevelUp(): void {
+      levelPanel.style.display = "none";
     },
     dispose(): void {
       panel.remove();
@@ -573,6 +947,12 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): Hud {
       minimapBox.remove();
       banner.remove();
       settings.remove();
+      mapPanel.remove();
+      lootPanel.remove();
+      createPanel.remove();
+      tavernPanel.remove();
+      chestPanel.remove();
+      levelPanel.remove();
       tooltip.remove();
       hintEl.remove();
       legend.remove();

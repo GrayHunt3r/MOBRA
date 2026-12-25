@@ -922,6 +922,7 @@ export class BattleScene {
     });
     this.renderer.dispose();
     this.renderer.domElement.remove();
+    this.floatLayer.remove();
   }
 
   // -------------------------------------------------------------------------
@@ -1324,9 +1325,9 @@ export class BattleScene {
     // Cosmetic role from the unit's kit (presentation only, no rules):
     // a player with a fireball spell reads as a mage, sword users as knights.
     const isMage =
-      unit.team === "player" && unit.abilities.some((a) => a === "fireball" || a === "arcane-bolt");
+      unit.team === "player" && unit.abilities.some((a) => a.includes("fireball") || a.includes("arcane-bolt"));
     const isKnight =
-      unit.team === "player" && !isMage && unit.abilities.includes("sword-strike");
+      unit.team === "player" && !isMage && unit.abilities.some((a) => a.includes("sword-strike"));
 
     const add = (mesh: THREE.Mesh, x = 0, y = 0, z = 0): THREE.Mesh => {
       mesh.position.set(x, y, z);

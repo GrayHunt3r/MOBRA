@@ -774,3 +774,347 @@ body {
 @media (max-width: 980px) {
   .hud-hint { display: none; }
 }
+
+/* --- Run map, loot/shrine screens, new-run button --- */
+.hud-newrun-btn {
+  width: 100%;
+  margin-top: 8px;
+  padding: 7px 0;
+  border-radius: 10px;
+  border: 1px solid rgba(196, 162, 92, 0.55);
+  background: #2e2836;
+  color: #ffd98a;
+  font-size: 12.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.hud-newrun-btn:hover { background: #3d3449; }
+
+.hud-map-panel,
+.hud-loot-panel {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(620px, 92vw);
+  max-height: 88vh;
+  overflow-y: auto;
+  padding: 18px 20px;
+  border-radius: 20px;
+  border: 1px solid rgba(196, 162, 92, 0.65);
+  background: linear-gradient(180deg, rgba(38, 30, 46, 0.97), rgba(20, 16, 26, 0.97));
+  box-shadow: 0 20px 55px rgba(0, 0, 0, 0.6);
+  color: #eadfc4;
+  z-index: 12;
+  text-align: center;
+}
+
+.hud-map-title,
+.hud-loot-title {
+  font-size: 24px;
+  font-weight: 900;
+  color: #ffd98a;
+}
+
+.hud-map-seed,
+.hud-loot-sub {
+  font-size: 12.5px;
+  color: #a99e80;
+  margin: 2px 0 10px;
+}
+
+.hud-map-nodes {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin: 10px 0 14px;
+}
+
+.hud-map-arrow { color: #6b5a36; font-weight: 900; }
+
+.hud-map-node {
+  width: 74px;
+  padding: 10px 4px 8px;
+  border-radius: 14px;
+  border: 2px solid #4a3f55;
+  background: #241d2c;
+  color: #8a8272;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  cursor: default;
+}
+
+.hud-map-node-icon { font-size: 26px; line-height: 1.1; }
+.hud-map-node-label { font-size: 11px; font-weight: 800; }
+
+.hud-map-node.is-current {
+  border-color: #ffd166;
+  color: #ffe9b8;
+  cursor: pointer;
+  animation: hud-node-pulse 1.4s ease-in-out infinite;
+}
+
+.hud-map-node.is-current:hover { background: #3d3449; }
+
+.hud-map-node.is-done {
+  border-color: #4d8a55;
+  color: #9ccf5e;
+  background: #1e2b1e;
+}
+
+@keyframes hud-node-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(255, 209, 102, 0.45); }
+  50% { box-shadow: 0 0 0 7px rgba(255, 209, 102, 0); }
+}
+
+.hud-party-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 12px;
+  background: #241d2c;
+  border: 1px solid rgba(196, 162, 92, 0.25);
+  margin-bottom: 6px;
+  text-align: left;
+}
+
+.hud-party-avatar { font-size: 26px; }
+.hud-party-texts { flex: 1; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.hud-party-name { font-size: 13px; font-weight: 800; color: #f0e3c0; }
+
+.hud-party-xpbar {
+  display: block;
+  height: 6px;
+  border-radius: 99px;
+  background: #17121e;
+  overflow: hidden;
+}
+
+.hud-party-xpfill {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #b46ae8, #e07ad9);
+  transition: width 0.3s ease;
+}
+
+.hud-party-hp { font-size: 12.5px; font-weight: 800; color: #f0e3c0; white-space: nowrap; }
+
+.hud-map-newrun { width: auto; padding: 9px 26px; margin-top: 12px; }
+
+.hud-loot-cards {
+  display: flex;
+  gap: 10px;
+  justify-content: center;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.hud-loot-card {
+  width: 168px;
+  padding: 14px 12px 12px;
+  border-radius: 16px;
+  border: 2px solid #4a3f55;
+  background: linear-gradient(180deg, #2c2434, #201a28);
+  color: #eadfc4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.12s ease;
+}
+
+.hud-loot-card:hover { transform: translateY(-3px); border-color: #ffd166; }
+.hud-loot-card.is-rare { border-color: #58a6d6; }
+.hud-loot-card.is-epic { border-color: #b46ae8; box-shadow: 0 0 14px rgba(180, 106, 232, 0.35); }
+
+.hud-loot-icon { font-size: 36px; line-height: 1.2; }
+.hud-loot-name { font-size: 14px; font-weight: 800; color: #f6ecd2; }
+.hud-loot-rarity { font-size: 10.5px; font-weight: 900; letter-spacing: 0.08em; text-transform: uppercase; }
+.hud-loot-rarity.is-common { color: #a99e80; }
+.hud-loot-rarity.is-rare { color: #8fd3ff; }
+.hud-loot-rarity.is-epic { color: #e0a6ff; }
+.hud-loot-effect { font-size: 12px; color: #cfc09c; line-height: 1.4; }
+
+/* --- Create / tavern / chest / level-up screens --- */
+.hud-screen-panel {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(680px, 94vw);
+  max-height: 90vh;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #6b5a36 transparent;
+  padding: 18px 20px;
+  border-radius: 20px;
+  border: 1px solid rgba(196, 162, 92, 0.65);
+  background: linear-gradient(180deg, rgba(38, 30, 46, 0.97), rgba(20, 16, 26, 0.97));
+  box-shadow: 0 20px 55px rgba(0, 0, 0, 0.6);
+  color: #eadfc4;
+  z-index: 12;
+  text-align: center;
+}
+
+.hud-tavern-panel { width: min(760px, 94vw); }
+.hud-tavern-body { text-align: left; margin-top: 6px; }
+
+.hud-screen-title { font-size: 24px; font-weight: 900; color: #ffd98a; }
+.hud-screen-sub { font-size: 12.5px; color: #a99e80; margin: 2px 0 10px; }
+
+.hud-create-forms { display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; }
+
+.hud-create-form {
+  flex: 1 1 260px;
+  max-width: 300px;
+  padding: 12px;
+  border-radius: 16px;
+  border: 1px solid rgba(196, 162, 92, 0.4);
+  background: #241d2c;
+}
+
+.hud-create-slot { font-size: 11px; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase; color: #c4a25c; margin-bottom: 6px; }
+
+.hud-create-name {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  border: 1px solid #4a3f55;
+  background: #17121e;
+  color: #f6ecd2;
+  font-size: 14px;
+}
+
+.hud-class-row { display: flex; flex-direction: column; gap: 5px; }
+
+.hud-class-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 12px;
+  border: 2px solid #4a3f55;
+  background: #2c2434;
+  color: #eadfc4;
+  cursor: pointer;
+  text-align: left;
+}
+
+.hud-class-chip.is-active { border-color: #ffd166; background: #3d3449; box-shadow: 0 0 0 2px rgba(255, 209, 102, 0.3); }
+.hud-class-chip-icon { font-size: 22px; }
+.hud-class-chip-name { font-size: 13.5px; font-weight: 800; }
+.hud-class-chip-title { font-size: 11px; color: #a99e80; }
+
+.hud-create-btn { width: auto; padding: 10px 34px; margin-top: 14px; }
+
+.hud-tavern-tabs { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; margin: 4px 0 10px; }
+
+.hud-tab-btn {
+  padding: 7px 14px;
+  border-radius: 99px;
+  border: 1px solid #4a3f55;
+  background: #241d2c;
+  color: #cfc09c;
+  font-size: 12.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.hud-tab-btn.is-active { border-color: #ffd166; color: #ffe9b8; background: #3d3449; }
+
+.hud-dungeon-name { font-size: 18px; font-weight: 900; color: #f6ecd2; text-align: center; margin-bottom: 8px; }
+
+.hud-diff-row { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+
+.hud-diff-btn {
+  width: 150px;
+  padding: 10px 8px;
+  border-radius: 14px;
+  border: 2px solid #4a3f55;
+  background: #241d2c;
+  color: #eadfc4;
+  font-size: 14px;
+  font-weight: 900;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  align-items: center;
+}
+
+.hud-diff-btn.is-active { border-color: #ffd166; background: #3d3449; box-shadow: 0 0 0 2px rgba(255, 209, 102, 0.3); }
+.hud-diff-meta { font-size: 11px; font-weight: 600; color: #a99e80; }
+
+.hud-tavern-go { width: auto; padding: 11px 40px; margin: 14px auto 0; display: block; font-size: 16px; }
+
+.hud-tavern-hero-card {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 9px 11px;
+  border-radius: 14px;
+  border: 1px solid rgba(196, 162, 92, 0.3);
+  background: #241d2c;
+  margin-bottom: 8px;
+}
+
+.hud-tavern-eq { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 4px; }
+
+.hud-mini-btn {
+  padding: 4px 9px;
+  border-radius: 8px;
+  border: 1px solid #6b5a36;
+  background: #332a3d;
+  color: #eadfc4;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.hud-mini-btn:hover:not(:disabled) { background: #453a52; }
+.hud-mini-btn:disabled { opacity: 0.45; cursor: default; }
+
+.hud-stash-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 10px;
+  background: #241d2c;
+  border: 1px solid rgba(196, 162, 92, 0.2);
+  margin-bottom: 5px;
+  font-size: 12.5px;
+}
+
+.hud-stash-actions { display: flex; gap: 5px; flex-wrap: wrap; }
+
+.hud-market-grid { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
+.hud-market-card { cursor: default; }
+.hud-market-buy { width: auto; padding: 7px 16px; margin-top: 6px; font-size: 12px; }
+
+.hud-quest-card {
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid rgba(196, 162, 92, 0.3);
+  background: #241d2c;
+  margin-bottom: 8px;
+}
+
+.hud-quest-title { font-size: 14px; font-weight: 800; color: #ffe9b8; }
+.hud-quest-btn { margin-top: 4px; }
+
+.hud-chest-roll:disabled { border-color: #ffd166; color: #ffd166; opacity: 1; }
+
+.hud-level-cols { display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; }
+.hud-level-col { flex: 1 1 240px; max-width: 290px; }
+.hud-level-card { width: 100%; box-sizing: border-box; margin-bottom: 8px; text-align: center; }

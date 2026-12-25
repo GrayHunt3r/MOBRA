@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "test:core": "tsx src/core/combat.test.ts"
+    "test:core": "tsx src/core/combat.test.ts && tsx src/core/dungeon.test.ts"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

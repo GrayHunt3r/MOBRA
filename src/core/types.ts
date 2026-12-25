@@ -80,6 +80,8 @@ export interface Unit {
 
   hp: number;
   readonly maxHp: number;
+  /** Flat damage soaked after shield, before HP (from gear/class bonuses). */
+  armor: number;
   resource: ResourcePool;
 
   /** Movement budget per turn and what's left right now (1 tile = 1 point in step 1). */
@@ -242,6 +244,8 @@ export type CombatEvent =
       readonly threatGenerated: number;
       /** Damage soaked by a shield status before reaching HP. */
       readonly shieldAbsorbed: number;
+      /** Damage soaked by armor after the shield. */
+      readonly armorAbsorbed: number;
     }
   | {
       readonly type: "UNIT_HEALED";
@@ -273,6 +277,7 @@ export type CombatEvent =
       readonly cause: "enter" | "turnStart";
       readonly damageDealt: number;
       readonly shieldAbsorbed: number;
+      readonly armorAbsorbed: number;
       readonly resourceDrained: number;
       readonly targetHpAfter: number;
       /** Extra movement points this surface charged (ice, on enter only; 0 otherwise). */
@@ -293,6 +298,7 @@ export type CombatEvent =
       readonly effect: "damage" | "heal";
       readonly amount: number;
       readonly shieldAbsorbed: number;
+      readonly armorAbsorbed: number;
       readonly targetHpAfter: number;
     }
   | {

@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Short console smoke test for core. Run: npm run test:core
  * (node:assert throws on failure, so a non-zero exit means a regression.)
  */
@@ -11,6 +11,7 @@ function makeUnit(partial: Partial<Unit> & Pick<Unit, "id" | "name" | "team" | "
   return {
     maxHp: 20,
     hp: 20,
+    armor: 0,
     resource: { kind: "mana", current: 5, max: 10 },
     movementPerTurn: 5,
     movementLeft: 5,

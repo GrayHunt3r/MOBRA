@@ -179,7 +179,7 @@ function dealDamage(
   rawAmount: number,
   _killerId: UnitId | null,
   events: CombatEvent[],
-): { hpLoss: number; absorbed: number; died: boolean } {
+): { hpLoss: number; absorbed: number; armorAbsorbed: number; died: boolean } {
   let remaining = rawAmount;
   let absorbed = 0;
   const shield = target.statusEffects.find((s) => s.id === "shield" && s.remainingTurns >= 1 && s.magnitude > 0);
@@ -192,9 +192,11 @@ function dealDamage(
       events.push({ type: "STATUS_EXPIRED", unitId: target.id, statusId: "shield" });
     }
   }
+  const armorAbsorbed = Math.min(Math.max(0, target.armor), remaining);
+  remaining -= armorAbsorbed;
   const hpLoss = Math.min(remaining, target.hp);
   target.hp -= hpLoss;
-  return { hpLoss, absorbed, died: target.hp <= 0 };
+  return { hpLoss, absorbed, armorAbsorbed, died: target.hp <= 0 };
 }
 
 /**
@@ -209,7 +211,7 @@ function processStatusTicksAtTurnStart(unit: Unit, events: CombatEvent[]): { stu
       const r = dealDamage(unit, status.magnitude, status.sourceId, events);
       events.push({
         type: "STATUS_TICKED", unitId: unit.id, statusId: status.id, effect: "damage",
-        amount: r.hpLoss, shieldAbsorbed: r.absorbed, targetHpAfter: unit.hp,
+        amount: r.hpLoss, shieldAbsorbed: r.absorbed, armorAbsorbed: r.armorAbsorbed, targetHpAfter: unit.hp,
       });
       if (r.died) events.push({ type: "UNIT_DIED", unitId: unit.id, killerId: status.sourceId });
     } else if (status.id === "regen") {
@@ -217,7 +219,7 @@ function processStatusTicksAtTurnStart(unit: Unit, events: CombatEvent[]): { stu
       unit.hp += healed;
       events.push({
         type: "STATUS_TICKED", unitId: unit.id, statusId: status.id, effect: "heal",
-        amount: healed, shieldAbsorbed: 0, targetHpAfter: unit.hp,
+        amount: healed, shieldAbsorbed: 0, armorAbsorbed: 0, targetHpAfter: unit.hp,
       });
     }
   }
@@ -390,12 +392,12 @@ function handleUseAbility(
         const unit = next.units[target.id];
         if (!unit || !isAlive(unit)) continue;
         const r = dealDamage(unit, effect.amount, caster.id, events);
-        const threatGenerated = r.hpLoss + r.absorbed + (def.threatAmount ?? 0);
+        const threatGenerated = r.hpLoss + r.absorbed + r.armorAbsorbed + (def.threatAmount ?? 0);
         addThreat(unit, caster.id, threatGenerated);
         events.push({
           type: "DAMAGE_DEALT", sourceId: caster.id, targetId: unit.id, amount: r.hpLoss,
           damageKind: effect.damageKind, targetHpAfter: unit.hp, threatGenerated,
-          shieldAbsorbed: r.absorbed,
+          shieldAbsorbed: r.absorbed, armorAbsorbed: r.armorAbsorbed,
         });
         if (r.died) events.push({ type: "UNIT_DIED", unitId: unit.id, killerId: caster.id });
       }
@@ -568,7 +570,7 @@ function applySurfaceEffect(
   }
   events.push({
     type: "SURFACE_TRIGGERED", unitId: unit.id, position: { ...position }, surface, cause,
-    damageDealt: r.hpLoss, shieldAbsorbed: r.absorbed, resourceDrained, targetHpAfter: unit.hp,
+    damageDealt: r.hpLoss, shieldAbsorbed: r.absorbed, armorAbsorbed: r.armorAbsorbed, resourceDrained, targetHpAfter: unit.hp,
     movementExtraCost: cause === "enter" ? effect.extraMovementCost : 0,
   });
   if (r.died) events.push({ type: "UNIT_DIED", unitId: unit.id, killerId: null });

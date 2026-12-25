@@ -1,14 +1,20 @@
 /**
- * Demo battle scenario (static data only). Combat rules stay in core;
- * this file just describes an arena, units and ability definitions.
+ * Demo battle scenario + dungeon-room battle builder (static data only).
+ * Combat rules stay in core; this file describes units, abilities and how
+ * persistent heroes/enemies become a CombatState for a generated room.
  */
 import { createArena, createCombatState } from "../core/combat.js";
+import type { RoomPlan } from "../core/dungeon.js";
+import { getDerivedStats, type HeroState } from "../core/progression.js";
+import type { LootItemDef } from "../core/loot.js";
 import type { AbilityDefinition, CombatState, Team, Unit } from "../core/types.js";
+import { HERO_CLASSES, type HeroClassDef } from "./classes.js";
 
 function unit(partial: Pick<Unit, "id" | "name" | "pos" | "initiative"> & Partial<Unit> & { team: Team }): Unit {
   return {
     maxHp: 24,
     hp: 24,
+    armor: 0,
     resource: { kind: "mana", current: 6, max: 10 },
     movementPerTurn: 5,
     movementLeft: 5,
@@ -133,4 +139,152 @@ export function createDemoCombatState(): CombatState {
     }),
   ];
   return createCombatState(arena, units, ABILITY_DEFINITIONS);
+}
+
+// ---------------------------------------------------------------------------
+// Dungeon rooms: persistent heroes + scaled enemies -> CombatState
+// ---------------------------------------------------------------------------
+
+interface EnemyTemplate {
+  readonly maxHp: number;
+  readonly initiative: number;
+  readonly movement: number;
+  readonly resource: { kind: "mana" | "energy"; current: number; max: number };
+  readonly damageBonus: number;
+  readonly name: string;
+}
+
+const ENEMY_TEMPLATES: Record<string, EnemyTemplate> = {
+  goblin: { maxHp: 16, initiative: 12, movement: 5, resource: { kind: "energy", current: 5, max: 8 }, damageBonus: 0, name: "Гоблин" },
+  brute: { maxHp: 28, initiative: 10, movement: 4, resource: { kind: "energy", current: 5, max: 8 }, damageBonus: 2, name: "Громила" },
+  boss: { maxHp: 42, initiative: 16, movement: 5, resource: { kind: "energy", current: 8, max: 10 }, damageBonus: 3, name: "Вождь гоблинов" },
+};
+
+/** Clones class ability definitions for one hero: learned skills + upgrades + item/bonus scaling. */
+function heroAbilityIds(
+  hero: HeroState,
+  classDef: HeroClassDef,
+  derived: ReturnType<typeof getDerivedStats>,
+  book: Map<string, AbilityDefinition>,
+): string[] {
+  return hero.learnedSkills.map((skillId) => {
+    const entry = classDef.abilities.find((a) => a.id === skillId);
+    if (!entry) throw new Error(`Unknown skill ${skillId} for class ${classDef.id}`);
+    const id = `${hero.id}__${skillId}`;
+    if (!book.has(id)) {
+      const taken = hero.skillUpgrades[skillId] ?? [];
+      const upgrades = taken
+        .map((uid) => entry.upgrades.find((u) => u.id === uid))
+        .filter((u): u is NonNullable<typeof u> => Boolean(u));
+      const damageDelta = upgrades.reduce((sum, u) => sum + (u.damageDelta ?? 0), 0);
+      const healDelta = upgrades.reduce((sum, u) => sum + (u.healDelta ?? 0), 0);
+      const rangeDelta = upgrades.reduce((sum, u) => sum + (u.rangeDelta ?? 0), 0);
+      const cooldownDelta = upgrades.reduce((sum, u) => sum + (u.cooldownDelta ?? 0), 0);
+      const base = entry.definition;
+      book.set(id, {
+        ...base,
+        id,
+        range: Math.max(0, base.range + rangeDelta),
+        cooldownTurns: Math.max(0, base.cooldownTurns + cooldownDelta),
+        effects: base.effects.map((e) => {
+          if (e.type === "damage") {
+            const elemental = derived.elementalDamage[e.damageKind] ?? 0;
+            return { ...e, amount: Math.max(0, e.amount + derived.damageBonus + elemental + damageDelta) };
+          }
+          if (e.type === "heal") return { ...e, amount: Math.max(0, e.amount + derived.healPower + healDelta) };
+          if (e.type === "threat") return { ...e, amount: e.amount + damageDelta };
+          if (e.type === "applyStatus") return { ...e, magnitude: e.magnitude + damageDelta };
+          return e;
+        }),
+      });
+    }
+    return id;
+  });
+}
+
+/** Enemy ability ids scaled by template + room level (shared per kind). */
+function enemyAbilityIds(kind: string, damageBonus: number, book: Map<string, AbilityDefinition>): string[] {
+  return GOBLIN_ABILITIES.map((templateId) => {
+    const base = ABILITY_DEFINITIONS.find((d) => d.id === templateId);
+    if (!base) throw new Error(`Unknown enemy ability template: ${templateId}`);
+    if (damageBonus === 0) {
+      book.set(base.id, base);
+      return base.id;
+    }
+    const id = `${kind}__${templateId}`;
+    if (!book.has(id)) {
+      book.set(id, {
+        ...base,
+        id,
+        effects: base.effects.map((e) => (e.type === "damage" ? { ...e, amount: e.amount + damageBonus } : e)),
+      });
+    }
+    return id;
+  });
+}
+
+/**
+ * Builds a playable CombatState for one dungeon room. Heroes keep their
+ * persistent HP/level/gear; enemies scale with the room's enemy level.
+ * Pending item statuses on heroes apply once at battle start.
+ */
+export function createRoomCombatState(
+  room: RoomPlan,
+  heroes: readonly HeroState[],
+  itemById: ReadonlyMap<string, LootItemDef>,
+  classById: ReadonlyMap<string, HeroClassDef> = new Map(Object.entries(HERO_CLASSES)),
+): CombatState {
+  const book = new Map<string, AbilityDefinition>();
+  const units: Unit[] = [];
+
+  heroes.forEach((hero, i) => {
+    const classDef = classById.get(hero.classId);
+    if (!classDef) throw new Error(`Unknown hero class: ${hero.classId}`);
+    const derived = getDerivedStats(hero, classDef, itemById);
+    const spawn = room.playerSpawns[i] ?? { x: 1, y: 1 + i * 2 };
+    const hp = hero.currentHp <= 0
+      ? Math.ceil(derived.maxHp * 0.3)
+      : Math.max(1, Math.min(derived.maxHp, hero.currentHp));
+    const resourceMax = classDef.resourceMax + derived.resourceMaxBonus;
+    units.push(unit({
+      id: hero.id,
+      name: hero.name,
+      team: "player",
+      pos: spawn,
+      initiative: classDef.initiative + derived.initiativeBonus,
+      maxHp: derived.maxHp,
+      hp,
+      armor: derived.armor,
+      movementPerTurn: classDef.movement + derived.movementBonus,
+      movementLeft: classDef.movement + derived.movementBonus,
+      resource: { kind: classDef.resourceKind, current: Math.min(resourceMax, classDef.resourceCurrent), max: resourceMax },
+      abilities: heroAbilityIds(hero, classDef, derived, book),
+      statusEffects: hero.pendingStatuses.map((s) => ({
+        id: s.statusId, remainingTurns: s.durationTurns, magnitude: s.magnitude, sourceId: null,
+      })),
+    }));
+  });
+
+  room.enemyKinds.forEach((kind, i) => {
+    const template = ENEMY_TEMPLATES[kind] ?? ENEMY_TEMPLATES["goblin"];
+    const spawn = room.enemySpawns[i];
+    if (!template || !spawn) return;
+    const levelBonus = Math.max(0, room.enemyLevel - 1);
+    const maxHp = Math.round(template.maxHp * (1 + 0.3 * levelBonus));
+    units.push(unit({
+      id: `${kind}-${i}`,
+      name: template.name,
+      team: "enemy",
+      pos: spawn,
+      initiative: template.initiative,
+      maxHp,
+      hp: maxHp,
+      movementPerTurn: template.movement,
+      movementLeft: template.movement,
+      resource: { ...template.resource },
+      abilities: enemyAbilityIds(kind, template.damageBonus + levelBonus, book),
+    }));
+  });
+
+  return createCombatState(room.arena, units, [...book.values()]);
 }

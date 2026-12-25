@@ -46,6 +46,21 @@ interface UnitVisual {
   hpFill: THREE.Mesh;
   dots: THREE.Mesh[];
 }
+
+/** Articulated figurine rig: pivots animated by idle/run/attack/hit code. */
+interface UnitRig {
+  readonly hips: THREE.Group;
+  readonly head: THREE.Group;
+  readonly armL: THREE.Group;
+  readonly armR: THREE.Group;
+  readonly legL: THREE.Group;
+  readonly legR: THREE.Group;
+  readonly weaponArm: THREE.Group;
+  readonly armLBase: number;
+  readonly armRBase: number;
+  readonly phase: number;
+  busyUntil: number;
+}
 type DeathEvent = Extract<CombatEvent, { type: "UNIT_DIED" }>;
 
 interface Tween {
@@ -93,6 +108,7 @@ export class BattleScene {
   private readonly container: HTMLElement;
   private readonly unitMeshes = new Map<UnitId, THREE.Group>();
   private readonly unitVisuals = new Map<UnitId, UnitVisual>();
+  private readonly unitRigs = new Map<UnitId, UnitRig>();
   private readonly clickables: THREE.Object3D[] = [];
   private readonly surfaceMats: { mat: THREE.MeshStandardMaterial; base: number; phase: number }[] = [];
   private readonly tweens = new Set<Tween>();
@@ -142,7 +158,7 @@ export class BattleScene {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMappingExposure = 1.12;
     container.append(this.renderer.domElement);
     ensureFloatStyles();
     this.floatLayer = document.createElement("div");
@@ -150,7 +166,7 @@ export class BattleScene {
     container.append(this.floatLayer);
 
     this.scene.background = BattleScene.makeSkyTexture();
-    this.scene.fog = new THREE.Fog(0x31443c, 32, 62);
+    this.scene.fog = new THREE.Fog(0xd8e8d0, 38, 75);
 
     const aspect = container.clientWidth / Math.max(1, container.clientHeight);
     this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 120);
@@ -320,10 +336,10 @@ export class BattleScene {
     const ctx = canvas.getContext("2d");
     if (ctx) {
       const grad = ctx.createLinearGradient(0, 0, 0, 256);
-      grad.addColorStop(0, "#141e28");
-      grad.addColorStop(0.45, "#2c454a");
-      grad.addColorStop(0.72, "#3d5a4a");
-      grad.addColorStop(1, "#223528");
+      grad.addColorStop(0, "#a8d8f0");
+      grad.addColorStop(0.45, "#cfe9d8");
+      grad.addColorStop(0.75, "#eef3d0");
+      grad.addColorStop(1, "#d9e6b8");
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, 4, 256);
     }
@@ -371,6 +387,8 @@ export class BattleScene {
       mesh.position.set(w.x, TILE_TOP, w.z);
       // Fallen units stay on the board, tipped over; the living stand upright.
       mesh.rotation.x = isAlive(unit) ? 0 : -Math.PI / 2;
+      const rig = this.unitRigs.get(unit.id);
+      if (rig && isAlive(unit)) this.resetRigPose(rig);
       mesh.visible = true;
       mesh.traverse((child) => {
         child.userData.tilePos = { x: unit.pos.x, y: unit.pos.y };
@@ -398,6 +416,8 @@ export class BattleScene {
     });
     const total = STEP_SECONDS * (waypoints.length - 1);
 
+    const rig = this.unitRigs.get(event.unitId);
+    if (rig) rig.busyUntil = this.clock.elapsedTime + total + 0.1;
     return new Promise<void>((resolve) => {
       let elapsed = 0;
       let prevSeg = 0;
@@ -405,6 +425,16 @@ export class BattleScene {
         update: (dt: number): boolean => {
           elapsed += dt;
           const seg = Math.min(waypoints.length - 2, Math.floor(elapsed / STEP_SECONDS));
+          if (rig) {
+            // Run cycle: opposite limb swing + forward lean + bob.
+            const swing = Math.sin(elapsed * 13);
+            rig.legL.rotation.x = swing * 0.75;
+            rig.legR.rotation.x = -swing * 0.75;
+            rig.armL.rotation.x = rig.armLBase - swing * 0.5;
+            rig.armR.rotation.x = rig.armRBase + swing * 0.5;
+            rig.hips.rotation.x = 0.16;
+            rig.hips.position.y = 0.3 + Math.abs(Math.sin(elapsed * 13)) * 0.045;
+          }
           const a = waypoints[seg];
           const b = waypoints[seg + 1];
           if (!a || !b) return true;
@@ -428,6 +458,7 @@ export class BattleScene {
               mesh.position.copy(last);
               this.spawnDust(last);
             }
+            if (rig) this.resetRigPose(rig);
             resolve();
             return true;
           }
@@ -456,6 +487,7 @@ export class BattleScene {
     if (dist > 0.01) mesh.rotation.y = Math.atan2(dx, dz);
 
     void this.pulse(mesh, 0.28, 0.16, 0.14); // caster pop, overlaps the flight
+    this.swingWeaponArm(event.unitId);
 
     const projectileColor = BattleScene.projectileColorFor(event.abilityId);
     if (projectileColor !== null && dist > 1.4) {
@@ -465,6 +497,35 @@ export class BattleScene {
     if (dist > 0.05 && dist <= 1.6) {
       await this.lunge(mesh, dx / dist, dz / dist);
     }
+  }
+
+  /** Weapon-arm swing: raise back, chop forward, settle — plus a hip twist. */
+  private swingWeaponArm(unitId: UnitId): void {
+    const rig = this.unitRigs.get(unitId);
+    if (!rig) return;
+    rig.busyUntil = this.clock.elapsedTime + 0.4;
+    const arm = rig.weaponArm;
+    const base = arm === rig.armL ? rig.armLBase : rig.armRBase;
+    let elapsed = 0;
+    const tween: Tween = {
+      update: (dt: number): boolean => {
+        elapsed += dt;
+        const t = Math.min(1, elapsed / 0.34);
+        // Raise (-2.3) in the first 40%, chop through to +0.7 by 75%, settle.
+        const raise = Math.min(1, t / 0.4);
+        const chop = t <= 0.4 ? 0 : Math.min(1, (t - 0.4) / 0.35);
+        const easedChop = chop * chop * (3 - 2 * chop);
+        arm.rotation.x = base - 2.3 * raise * (1 - easedChop) + 0.85 * easedChop;
+        rig.hips.rotation.y = Math.sin(t * Math.PI) * 0.28;
+        if (t >= 1) {
+          arm.rotation.x = base;
+          rig.hips.rotation.y = 0;
+          return true;
+        }
+        return false;
+      },
+    };
+    this.tweens.add(tween);
   }
 
   /** Cosmetic projectile tint by ability id (presentation only). */
@@ -567,6 +628,8 @@ export class BattleScene {
       }
     }
 
+    const hitRig0 = this.unitRigs.get(event.targetId);
+    if (hitRig0) hitRig0.busyUntil = this.clock.elapsedTime + 0.35;
     const flashed: { mat: THREE.MeshStandardMaterial; emissive: number; intensity: number }[] = [];
     mesh.traverse((child) => {
       if (child instanceof THREE.Mesh && child.material instanceof THREE.MeshStandardMaterial) {
@@ -594,9 +657,21 @@ export class BattleScene {
             f.mat.emissive.setHex(0xff3524);
             f.mat.emissiveIntensity = glow;
           }
+          const hitRig = this.unitRigs.get(event.targetId);
+          if (hitRig) {
+            hitRig.head.rotation.x = -0.45 * decay;
+            hitRig.armL.rotation.z = 0.5 * decay;
+            hitRig.armR.rotation.z = -0.5 * decay;
+          }
           if (t >= 1) {
             mesh.position.x = baseX;
             mesh.position.z = baseZ;
+            const doneRig = this.unitRigs.get(event.targetId);
+            if (doneRig) {
+              doneRig.head.rotation.x = 0;
+              doneRig.armL.rotation.z = 0;
+              doneRig.armR.rotation.z = 0;
+            }
             for (const f of flashed) {
               f.mat.emissive.setHex(f.emissive);
               f.mat.emissiveIntensity = f.intensity;
@@ -955,6 +1030,7 @@ export class BattleScene {
     for (const tween of [...this.tweens]) {
       if (tween.update(dt)) this.tweens.delete(tween);
     }
+    this.updateIdleRigs(t);
     // Gentle life: pulsing active ring and breathing surface glow.
     if (this.activeRing.visible) {
       const s = 1 + Math.sin(t * 3.2) * 0.07;
@@ -979,11 +1055,39 @@ export class BattleScene {
     this.renderer.render(this.scene, this.camera);
   };
 
+  private resetRigPose(rig: UnitRig): void {
+    rig.hips.position.y = 0.3;
+    rig.hips.rotation.set(0, 0, 0);
+    rig.head.rotation.set(0, 0, 0);
+    rig.armL.rotation.set(rig.armLBase, 0, 0);
+    rig.armR.rotation.set(rig.armRBase, 0, 0);
+    rig.legL.rotation.set(0, 0, 0);
+    rig.legR.rotation.set(0, 0, 0);
+  }
+
+  /** Idle breathing/sway for standing figurines; skipped while an action tween owns the rig. */
+  private updateIdleRigs(t: number): void {
+    for (const [unitId, rig] of this.unitRigs) {
+      if (t < rig.busyUntil) continue;
+      const mesh = this.unitMeshes.get(unitId);
+      if (!mesh || mesh.rotation.x !== 0) continue; // fallen units rest
+      const ph = t * 2.1 + rig.phase;
+      rig.hips.position.y = 0.3 + Math.sin(ph * 2) * 0.012;
+      rig.hips.rotation.x = Math.sin(ph) * 0.035;
+      rig.head.rotation.y = Math.sin(ph * 0.7) * 0.14;
+      rig.head.rotation.x = Math.sin(ph * 1.3) * 0.04;
+      rig.armL.rotation.x = rig.armLBase + Math.sin(ph) * 0.07;
+      rig.armR.rotation.x = rig.armRBase - Math.sin(ph) * 0.07;
+      rig.legL.rotation.x = Math.sin(ph) * 0.03;
+      rig.legR.rotation.x = -Math.sin(ph) * 0.03;
+    }
+  }
+
   private buildLights(): void {
-    const hemi = new THREE.HemisphereLight(0xbccfe8, 0x46543c, 0.55);
+    const hemi = new THREE.HemisphereLight(0xffffff, 0x9dbb8a, 1.0);
     this.scene.add(hemi);
 
-    const sun = new THREE.DirectionalLight(0xffdfae, 2.0);
+    const sun = new THREE.DirectionalLight(0xffe3b0, 2.2);
     sun.position.set(8, 16, 5);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
@@ -994,10 +1098,10 @@ export class BattleScene {
     sun.shadow.camera.near = 2;
     sun.shadow.camera.far = 40;
     sun.shadow.bias = -0.0004;
-    sun.shadow.radius = 4;
+    sun.shadow.radius = 6;
     this.scene.add(sun);
 
-    const fill = new THREE.DirectionalLight(0x9fb8dd, 0.3);
+    const fill = new THREE.DirectionalLight(0xbfe0ff, 0.45);
     fill.position.set(-9, 8, -6);
     this.scene.add(fill);
   }
@@ -1008,8 +1112,8 @@ export class BattleScene {
 
   /** Stone curb rails just outside the tile field, with ball finials at the corners. */
   private buildBorderRails(board: THREE.Group): void {
-    const stone = mat(0x6e7a88, { roughness: 0.9 });
-    const stoneTop = mat(0x8b98a8, { roughness: 0.9 });
+    const stone = mat(0x8b98a8, { roughness: 0.9 });
+    const stoneTop = mat(0xaab8c8, { roughness: 0.9 });
     const half = 5.22;
     const len = 11.3;
     for (const [x, z, rotY] of [
@@ -1068,12 +1172,94 @@ export class BattleScene {
     for (const slot of slots) {
       const kind = rand();
       const s = 0.8 + rand() * 0.5;
-      if (kind < 0.16) this.addTorch(board, slot.x, slot.z, topY, s, false);
-      else if (kind < 0.38) this.addColumn(board, slot.x, slot.z, topY, s, rand());
-      else if (kind < 0.62) this.addRubble(board, slot.x, slot.z, topY, s, rand);
-      else if (kind < 0.88) this.addBush(board, slot.x, slot.z, topY, s, rand);
+      if (kind < 0.12) this.addTorch(board, slot.x, slot.z, topY, s, false);
+      else if (kind < 0.24) this.addLantern(board, slot.x, slot.z, topY, s);
+      else if (kind < 0.42) this.addTree(board, slot.x, slot.z, topY, s, rand);
+      else if (kind < 0.58) this.addColumn(board, slot.x, slot.z, topY, s, rand());
+      else if (kind < 0.7) this.addCrates(board, slot.x, slot.z, topY, s, rand);
+      else if (kind < 0.82) this.addRubble(board, slot.x, slot.z, topY, s, rand);
+      else if (kind < 0.94) this.addBush(board, slot.x, slot.z, topY, s, rand);
       else this.addCrystal(board, slot.x, slot.z, topY, s, rand);
     }
+
+    // Inner ring of small bushes on the soil rim, just outside the rails.
+    for (let i = -2; i <= 2; i++) {
+      if (i === 0) continue;
+      const v = i * 2.3;
+      this.addBush(board, v, -5.62, 0.03, 0.55, rand);
+      this.addBush(board, v, 5.62, 0.03, 0.55, rand);
+      this.addBush(board, -5.62, v, 0.03, 0.55, rand);
+      this.addBush(board, 5.62, v, 0.03, 0.55, rand);
+    }
+  }
+
+  private addTree(board: THREE.Group, x: number, z: number, topY: number, s: number, rand: () => number): void {
+    const g = new THREE.Group();
+    g.position.set(x, topY, z);
+    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.07 * s, 0.11 * s, 0.55 * s, 8), mat(0x7a5230, { roughness: 1 }));
+    trunk.position.y = 0.27 * s;
+    trunk.castShadow = true;
+    g.add(trunk);
+    const greens = [0x5d9a45, 0x6fae52, 0x4e8a3d];
+    const puffs: readonly (readonly [number, number, number, number])[] = [
+      [0, 0.78, 0, 0.34], [-0.22, 0.62, 0.08, 0.24], [0.2, 0.66, -0.1, 0.26],
+    ];
+    puffs.forEach(([dx, dy, dz, r], i) => {
+      const puff = new THREE.Mesh(new THREE.SphereGeometry(r * s, 14, 10), mat(greens[i % greens.length] ?? 0x5d9a45, { roughness: 1 }));
+      puff.scale.y = 0.85;
+      puff.position.set(dx * s, dy * s, dz * s);
+      puff.castShadow = true;
+      puff.receiveShadow = true;
+      g.add(puff);
+    });
+    void rand;
+    board.add(g);
+  }
+
+  private addLantern(board: THREE.Group, x: number, z: number, topY: number, s: number): void {
+    const g = new THREE.Group();
+    g.position.set(x, topY, z);
+    const iron = mat(0x3d3d44, { metalness: 0.4, roughness: 0.6 });
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.05, 0.8 * s, 8), iron);
+    post.position.y = 0.4 * s;
+    post.castShadow = true;
+    g.add(post);
+    const lamp = new THREE.Mesh(
+      new THREE.BoxGeometry(0.17 * s, 0.2 * s, 0.17 * s),
+      mat(0xffd98a, { emissive: 0xffb84d, emissiveIntensity: 1.4, roughness: 0.4 }),
+    );
+    lamp.position.y = 0.92 * s;
+    g.add(lamp);
+    const cap = new THREE.Mesh(new THREE.ConeGeometry(0.16 * s, 0.12 * s, 4), iron);
+    cap.position.y = 1.08 * s;
+    cap.rotation.y = Math.PI / 4;
+    cap.castShadow = true;
+    g.add(cap);
+    this.torchFlames.push(lamp);
+    board.add(g);
+  }
+
+  private addCrates(board: THREE.Group, x: number, z: number, topY: number, s: number, rand: () => number): void {
+    const g = new THREE.Group();
+    g.position.set(x, topY, z);
+    const wood = mat(0xb0824f, { roughness: 0.95 });
+    const woodDark = mat(0x8a653c, { roughness: 0.95 });
+    const crate1 = new THREE.Mesh(new RoundedBoxGeometry(0.44 * s, 0.4 * s, 0.44 * s, 2, 0.04), wood);
+    crate1.position.y = 0.2 * s;
+    crate1.rotation.y = rand() * 0.6;
+    crate1.castShadow = true;
+    crate1.receiveShadow = true;
+    g.add(crate1);
+    const crate2 = new THREE.Mesh(new RoundedBoxGeometry(0.34 * s, 0.32 * s, 0.34 * s, 2, 0.04), woodDark);
+    crate2.position.set(0.14 * s, 0.55 * s, 0.05 * s);
+    crate2.rotation.y = rand() * 0.8;
+    crate2.castShadow = true;
+    g.add(crate2);
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.16 * s, 0.19 * s, 0.42 * s, 12), woodDark);
+    barrel.position.set(-0.34 * s, 0.21 * s, 0.12 * s);
+    barrel.castShadow = true;
+    g.add(barrel);
+    board.add(g);
   }
 
   private addTorch(board: THREE.Group, x: number, z: number, topY: number, s: number, withLight: boolean): void {
@@ -1189,7 +1375,7 @@ export class BattleScene {
     this.scene.add(board);
 
     // Distant ground far below the diorama (soft shadow catcher, fog fades it).
-    const ground = new THREE.Mesh(new THREE.CircleGeometry(34, 40), mat(0x26392c, { roughness: 1 }));
+    const ground = new THREE.Mesh(new THREE.CircleGeometry(34, 40), mat(0x7fae62, { roughness: 1 }));
     ground.rotation.x = -Math.PI / 2;
     ground.position.y = -0.82;
     board.add(ground);
@@ -1197,7 +1383,7 @@ export class BattleScene {
     // Layered plinth: dark stone slab below, soil layer the tiles sit on.
     const lower = new THREE.Mesh(
       new RoundedBoxGeometry(arena.width + 3.6, 0.7, arena.height + 3.6, 4, 0.26),
-      mat(0x59636e, { roughness: 0.95 }),
+      mat(0x93a3b5, { roughness: 0.95 }),
     );
     lower.position.y = -0.42;
     lower.receiveShadow = true;
@@ -1206,7 +1392,7 @@ export class BattleScene {
 
     const base = new THREE.Mesh(
       new RoundedBoxGeometry(arena.width + 1.9, 0.5, arena.height + 1.9, 4, 0.2),
-      mat(0x8a6f4d, { roughness: 0.95 }),
+      mat(0xc49a6c, { roughness: 0.95 }),
     );
     base.position.y = -0.22; // top at 0.03, just under the tiles
     base.receiveShadow = true;
@@ -1216,23 +1402,41 @@ export class BattleScene {
     this.buildPerimeterDecor(board);
 
     const tileGeo = new RoundedBoxGeometry(0.94, TILE_TOP, 0.94, 3, 0.07);
-    const lightMat = mat(0xe6d9b8, { roughness: 0.95 });
-    const darkMat = mat(0x7f9c66, { roughness: 0.95 });
-    const rockMat = mat(0x74839b, { roughness: 0.9 });
-    const rockTopMat = mat(0xa3b0c2, { roughness: 0.9 });
+    const lightMat = mat(0xf4e8c8, { roughness: 0.95 });
+    const darkMat = mat(0x8fbc72, { roughness: 0.95 });
+    const pebbleMat = mat(0xcbb98a, { roughness: 1 });
+    const rockMat = mat(0x93a5b8, { roughness: 0.9 });
+    const rockTopMat = mat(0xb4c2d0, { roughness: 0.9 });
     const rockGeo = new RoundedBoxGeometry(0.82, 0.88, 0.82, 3, 0.18);
     const blobGeo = new THREE.SphereGeometry(0.3, 20, 14);
+    const pebbleGeo = new THREE.SphereGeometry(0.07, 8, 6);
+    // Deterministic per-tile variation (height jitter + occasional pebbles)
+    // so the field reads as textured slabs, not a flat printed grid.
+    let tileSeed = 20261;
+    const tileRand = (): number => {
+      tileSeed = (tileSeed * 1103515245 + 12345) % 2147483648;
+      return tileSeed / 2147483648;
+    };
     for (const row of arena.tiles) {
       for (const tile of row) {
         const w = this.gridToWorld(tile);
         const clickPos: Position = { x: tile.x, y: tile.y };
 
         const ground = new THREE.Mesh(tileGeo, (tile.x + tile.y) % 2 === 0 ? lightMat : darkMat);
-        ground.position.set(w.x, TILE_TOP / 2, w.z);
+        const hVar = 0.94 + tileRand() * 0.12;
+        ground.scale.y = hVar;
+        ground.position.set(w.x, (TILE_TOP * hVar) / 2, w.z);
         ground.receiveShadow = true;
         ground.userData.tilePos = clickPos;
         board.add(ground);
         this.clickables.push(ground);
+        if (!tile.blocked && tileRand() < 0.2) {
+          const pebble = new THREE.Mesh(pebbleGeo, pebbleMat);
+          pebble.scale.set(1, 0.55, 0.8);
+          pebble.position.set(w.x + (tileRand() - 0.5) * 0.55, TILE_TOP * hVar + 0.02, w.z + (tileRand() - 0.5) * 0.55);
+          pebble.receiveShadow = true;
+          board.add(pebble);
+        }
 
         if (tile.blocked) {
           const rock = new THREE.Mesh(rockGeo, rockMat);
@@ -1329,109 +1533,165 @@ export class BattleScene {
     const isKnight =
       unit.team === "player" && !isMage && unit.abilities.some((a) => a.includes("sword-strike"));
 
-    const add = (mesh: THREE.Mesh, x = 0, y = 0, z = 0): THREE.Mesh => {
-      mesh.position.set(x, y, z);
-      mesh.castShadow = true;
-      group.add(mesh);
-      return mesh;
-    };
-
-    // Plinth base with a team-color rim — reads instantly at iso distance.
-    add(new THREE.Mesh(new THREE.CylinderGeometry(0.37, 0.42, 0.09, 24), mat(style.trim, { roughness: 0.7 })), 0, 0.045);
-    add(new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.33, 0.045, 24), mat(style.accent, { roughness: 0.55 })), 0, 0.1);
-
     const steel = mat(0xc8ced8, { metalness: 0.45, roughness: 0.38 });
     const steelDark = mat(0x8e99a8, { metalness: 0.45, roughness: 0.45 });
     const gold = mat(style.accent, { metalness: 0.35, roughness: 0.45 });
     const leather = mat(0x7a5230, { roughness: 0.9 });
+    const skinMat = mat(unit.team === "enemy" ? 0xbfe3a1 : 0xf6d7b0, { roughness: 0.7 });
+
+    const put = (parent: THREE.Object3D, mesh: THREE.Mesh, x = 0, y = 0, z = 0): THREE.Mesh => {
+      mesh.position.set(x, y, z);
+      mesh.castShadow = true;
+      parent.add(mesh);
+      return mesh;
+    };
+
+    // Plinth base with a team-color rim — reads instantly at iso distance.
+    put(group, new THREE.Mesh(new THREE.CylinderGeometry(0.37, 0.42, 0.09, 24), mat(style.trim, { roughness: 0.7 })), 0, 0.045);
+    put(group, new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.33, 0.045, 24), mat(style.accent, { roughness: 0.55 })), 0, 0.1);
+
+    // --- Legs on hip pivots (swing while running) ---
+    const legMat = isMage ? mat(0x4a3f8f, { roughness: 0.9 }) : unit.team === "enemy" ? mat(0x6d4a26, { roughness: 0.9 }) : mat(0x54627a, { roughness: 0.9 });
+    const makeLeg = (side: 1 | -1): THREE.Group => {
+      const pivot = new THREE.Group();
+      pivot.position.set(side * 0.11, 0.3, 0);
+      group.add(pivot);
+      put(pivot, new THREE.Mesh(new THREE.CapsuleGeometry(0.075, 0.16, 4, 10), legMat), 0, -0.14);
+      put(pivot, new THREE.Mesh(new RoundedBoxGeometry(0.11, 0.07, 0.19, 2, 0.03), leather), 0, -0.27, 0.04);
+      return pivot;
+    };
+    const legL = makeLeg(-1);
+    const legR = makeLeg(1);
+
+    // --- Hips/body pivot (breathing bob + lean) ---
+    const hips = new THREE.Group();
+    hips.position.y = 0.3;
+    group.add(hips);
 
     if (isMage) {
-      // Robed mage: cone robe, pointy hat, beard, glowing staff.
       const robe = mat(0x6553c4, { roughness: 0.8 });
-      add(new THREE.Mesh(new THREE.ConeGeometry(0.35, 0.82, 20), robe), 0, 0.48);
-      add(new THREE.Mesh(new THREE.SphereGeometry(0.19, 20, 14), mat(0xf6d7b0, { roughness: 0.7 })), 0, 0.88);
-      // Hat brim + tilted cone.
-      add(new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.29, 0.045, 20), robe), 0, 0.99);
-      const hat = add(new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.46, 16), robe), 0.03, 1.2);
-      hat.rotation.z = 0.16;
-      add(new THREE.Mesh(new THREE.SphereGeometry(0.045, 10, 8), gold), 0.13, 1.42);
-      // Beard.
-      const beard = add(new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.24, 10), mat(0xf2eee2, { roughness: 1 })), 0, 0.74, 0.13);
-      beard.rotation.x = Math.PI + 0.25;
-      // Gold belt + staff with orb.
-      const belt = add(new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.035, 8, 24), gold), 0, 0.36);
+      put(hips, new THREE.Mesh(new THREE.ConeGeometry(0.34, 0.66, 20), robe), 0, 0.02);
+      put(hips, new THREE.Mesh(new THREE.CapsuleGeometry(0.2, 0.2, 6, 16), robe), 0, 0.3);
+      const belt = put(hips, new THREE.Mesh(new THREE.TorusGeometry(0.23, 0.035, 8, 24), gold), 0, 0.12);
       belt.rotation.x = Math.PI / 2;
-      const staff = new THREE.Group();
-      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.034, 0.9, 8), mat(0x6e4a2c, { roughness: 0.85 }));
-      shaft.position.y = 0.1;
-      const orb = new THREE.Mesh(
-        new THREE.SphereGeometry(0.085, 14, 10),
-        mat(0x7fd8ff, { emissive: 0x35b6f2, emissiveIntensity: 1.1, roughness: 0.3 }),
-      );
-      orb.position.y = 0.62;
-      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.022, 8, 20), gold);
-      ring.position.y = 0.62;
-      ring.rotation.x = Math.PI / 2.4;
-      staff.add(shaft, orb, ring);
-      staff.position.set(0.32, 0.5, 0.06);
-      staff.rotation.z = -0.1;
-      staff.traverse((c) => { c.castShadow = true; });
-      group.add(staff);
     } else {
-      // Armored body: capsule core + chest plate + belt (goblin: slimmer, belly).
       const bodyMat = mat(isKnight ? 0x4a6db8 : style.body, { roughness: 0.65 });
-      add(new THREE.Mesh(new THREE.CapsuleGeometry(0.21, 0.26, 6, 16), bodyMat), 0, 0.44);
+      put(hips, new THREE.Mesh(new THREE.CapsuleGeometry(0.22, 0.22, 6, 16), bodyMat), 0, 0.22);
       if (unit.team === "enemy") {
-        const belly = add(new THREE.Mesh(new THREE.SphereGeometry(0.17, 16, 12), mat(0xa9cf8a, { roughness: 0.8 })), 0, 0.38, 0.1);
+        const belly = put(hips, new THREE.Mesh(new THREE.SphereGeometry(0.17, 16, 12), mat(0xa9cf8a, { roughness: 0.8 })), 0, 0.14, 0.1);
         belly.scale.set(1, 1.1, 0.7);
+        const loin = put(hips, new THREE.Mesh(new THREE.ConeGeometry(0.23, 0.2, 14), leather), 0, -0.02);
+        loin.rotation.x = Math.PI;
       }
       if (isKnight) {
-        add(new THREE.Mesh(new RoundedBoxGeometry(0.36, 0.32, 0.14, 2, 0.05), steel), 0, 0.52, 0.15);
-        const trim = add(new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.05, 0.02), gold), 0, 0.64, 0.23);
+        put(hips, new THREE.Mesh(new RoundedBoxGeometry(0.36, 0.32, 0.14, 2, 0.05), steel), 0, 0.26, 0.16);
+        const trim = put(hips, new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.05, 0.02), gold), 0, 0.38, 0.24);
         trim.castShadow = false;
+        const cape = put(hips, new THREE.Mesh(new RoundedBoxGeometry(0.36, 0.55, 0.045, 2, 0.02), mat(0x8c2f22, { roughness: 0.95 })), 0, 0.16, -0.2);
+        cape.rotation.x = 0.14;
       }
-      const belt = add(new THREE.Mesh(new THREE.TorusGeometry(isKnight ? 0.22 : 0.2, 0.04, 8, 24), isKnight ? gold : leather), 0, 0.3);
+      const belt = put(
+        hips,
+        new THREE.Mesh(new THREE.TorusGeometry(isKnight ? 0.23 : 0.21, 0.04, 8, 24), isKnight ? gold : leather),
+        0, 0.02,
+      );
       belt.rotation.x = Math.PI / 2;
-
-      add(new THREE.Mesh(new THREE.SphereGeometry(0.19, 20, 14), mat(unit.team === "enemy" ? 0xbfe3a1 : 0xf6d7b0, { roughness: 0.7 })), 0, 0.86);
     }
 
-    // Eyes (front, +Z).
-    const eyeGeo = new THREE.SphereGeometry(0.028, 8, 6);
+    // --- Arms on shoulder pivots ---
+    const makeArm = (side: 1 | -1): THREE.Group => {
+      const pivot = new THREE.Group();
+      pivot.position.set(side * 0.27, 0.36, 0);
+      hips.add(pivot);
+      const sleeveMat = isMage ? mat(0x6553c4, { roughness: 0.8 }) : mat(isKnight ? 0x4a6db8 : style.body, { roughness: 0.65 });
+      put(pivot, new THREE.Mesh(new THREE.CapsuleGeometry(0.07, 0.18, 4, 10), unit.team === "enemy" && !isMage ? mat(0x8fbf6f, { roughness: 0.7 }) : sleeveMat), 0, -0.15);
+      put(pivot, new THREE.Mesh(new THREE.SphereGeometry(0.07, 10, 8), skinMat), 0, -0.3);
+      return pivot;
+    };
+    const armL = makeArm(-1);
+    const armR = makeArm(1);
+
+    // Pauldrons ride on the shoulder pivots.
+    if (isKnight) {
+      for (const side of [-1, 1]) {
+        const pivot = side < 0 ? armL : armR;
+        const pauldron = put(pivot, new THREE.Mesh(new THREE.SphereGeometry(0.13, 14, 10), steel), 0, 0.02);
+        pauldron.scale.set(1, 0.75, 1);
+        put(pivot, new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 6), gold), 0, 0.06, 0.1);
+      }
+    } else if (unit.team === "enemy") {
+      const pauldron = put(armL, new THREE.Mesh(new THREE.SphereGeometry(0.13, 14, 10), leather), 0, 0.02);
+      pauldron.scale.set(1, 0.75, 1);
+    } else if (isMage) {
+      for (const pivot of [armL, armR]) {
+        put(pivot, new THREE.Mesh(new THREE.SphereGeometry(0.1, 12, 10), mat(0x6553c4, { roughness: 0.8 })), 0, 0.02);
+      }
+    }
+
+    // --- Head pivot (look-around + hit snap) ---
+    const headG = new THREE.Group();
+    headG.position.set(0, 0.5, 0);
+    hips.add(headG);
+    put(headG, new THREE.Mesh(new THREE.SphereGeometry(0.22, 20, 14), skinMat), 0, 0.12);
+    const eyeGeo = new THREE.SphereGeometry(0.032, 8, 6);
     const eyeMat = mat(0x2b2b26, { roughness: 0.4 });
-    for (const dx of [-0.07, 0.07]) {
+    for (const dx of [-0.08, 0.08]) {
       const eye = new THREE.Mesh(eyeGeo, eyeMat);
-      eye.position.set(dx, 0.89, 0.17);
-      group.add(eye);
+      eye.position.set(dx, 0.14, 0.2);
+      headG.add(eye);
     }
 
     if (isKnight) {
-      // Domed helm, nose guard, red plume, pauldrons, cape, sword + shield.
-      add(new THREE.Mesh(new THREE.SphereGeometry(0.215, 20, 12, 0, Math.PI * 2, 0, Math.PI / 2), steel), 0, 0.9);
-      add(new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.25, 0.05, 20), steelDark), 0, 0.92);
-      add(new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.13, 0.03), steelDark), 0, 0.84, 0.2);
-      const plume = add(new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.24, 10), mat(0xd14436, { roughness: 0.8 })), 0, 1.16, -0.04);
+      put(headG, new THREE.Mesh(new THREE.SphereGeometry(0.235, 20, 12, 0, Math.PI * 2, 0, Math.PI / 2), steel), 0, 0.16);
+      put(headG, new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.27, 0.05, 20), steelDark), 0, 0.18);
+      put(headG, new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.13, 0.03), steelDark), 0, 0.1, 0.22);
+      const plume = put(headG, new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.24, 10), mat(0xd14436, { roughness: 0.8 })), 0, 0.42, -0.04);
       plume.rotation.x = -0.45;
+    } else if (isMage) {
+      const robe = mat(0x6553c4, { roughness: 0.8 });
+      put(headG, new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.32, 0.045, 20), robe), 0, 0.26);
+      const hat = put(headG, new THREE.Mesh(new THREE.ConeGeometry(0.21, 0.5, 16), robe), 0.04, 0.5);
+      hat.rotation.z = 0.16;
+      put(headG, new THREE.Mesh(new THREE.SphereGeometry(0.05, 10, 8), gold), 0.15, 0.74);
+      const beard = put(headG, new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.26, 10), mat(0xf2eee2, { roughness: 1 })), 0, -0.02, 0.16);
+      beard.rotation.x = Math.PI + 0.25;
+    } else if (unit.team === "enemy") {
+      const earMat = mat(0x8fbf6f, { roughness: 0.7 });
       for (const side of [-1, 1]) {
-        const pauldron = add(new THREE.Mesh(new THREE.SphereGeometry(0.13, 14, 10), steel), side * 0.25, 0.62);
-        pauldron.scale.set(1, 0.75, 1);
-        add(new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 6), gold), side * 0.25, 0.66, 0.1);
+        const ear = put(headG, new THREE.Mesh(new THREE.ConeGeometry(0.065, 0.34, 8), earMat), side * 0.27, 0.22);
+        ear.rotation.z = side * -1.25;
       }
-      const cape = add(new THREE.Mesh(new RoundedBoxGeometry(0.36, 0.55, 0.045, 2, 0.02), mat(0x8c2f22, { roughness: 0.95 })), 0, 0.42, -0.2);
-      cape.rotation.x = 0.14;
+      const nose = put(headG, new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.15, 8), mat(0xa9cf8a, { roughness: 0.7 })), 0, 0.08, 0.25);
+      nose.rotation.x = Math.PI / 2;
+      const brow = put(headG, new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.045, 0.03), mat(0x3d5228, { roughness: 0.9 })), 0, 0.2, 0.19);
+      brow.rotation.x = -0.25;
+      const helm = put(
+        headG,
+        new THREE.Mesh(new THREE.SphereGeometry(0.23, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2), mat(0x8a6a4a, { metalness: 0.35, roughness: 0.6 })),
+        -0.03, 0.18,
+      );
+      helm.scale.set(1, 0.8, 1);
+    } else {
+      const hood = put(headG, new THREE.Mesh(new THREE.ConeGeometry(0.25, 0.32, 16), mat(style.accent, { roughness: 0.9 })), 0, 0.26);
+      hood.rotation.x = 0.12;
+    }
 
+    // --- Weapons ride in the hands (arm pivots) ---
+    let weaponArm: THREE.Group = armR;
+    let armLBase = 0;
+    let armRBase = -0.15;
+    if (isKnight) {
       const sword = new THREE.Group();
       const blade = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.46, 0.018), mat(0xe2e9f2, { metalness: 0.55, roughness: 0.28 }));
-      blade.position.y = 0.26;
+      blade.position.y = 0.3;
       const guard = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.05, 0.05), gold);
-      guard.position.y = 0.02;
+      guard.position.y = 0.06;
       const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.12, 8), leather);
-      grip.position.y = -0.05;
       sword.add(blade, guard, grip);
-      sword.position.set(0.32, 0.42, 0.1);
-      sword.rotation.z = -0.45;
+      sword.position.set(0, -0.32, 0.05);
+      sword.rotation.x = 0.5;
       sword.traverse((c) => { c.castShadow = true; });
-      group.add(sword);
+      armR.add(sword);
 
       const shield = new THREE.Group();
       const plate = new THREE.Mesh(new RoundedBoxGeometry(0.32, 0.44, 0.055, 2, 0.05), mat(style.body, { metalness: 0.3, roughness: 0.5 }));
@@ -1439,52 +1699,54 @@ export class BattleScene {
       boss.rotation.x = Math.PI / 2;
       boss.position.z = 0.05;
       shield.add(plate, boss);
-      shield.position.set(-0.3, 0.46, 0.16);
+      shield.position.set(-0.05, -0.2, 0.12);
       shield.rotation.set(-0.12, 0.35, 0.08);
       shield.traverse((c) => { c.castShadow = true; });
-      group.add(shield);
-    } else if (unit.team === "enemy") {
-      // Goblin: long ears, nose, angry brow, rusty helm, leather pauldron, spear + knife.
-      const earMat = mat(0x8fbf6f, { roughness: 0.7 });
-      for (const side of [-1, 1]) {
-        const ear = add(new THREE.Mesh(new THREE.ConeGeometry(0.065, 0.32, 8), earMat), side * 0.26, 0.98);
-        ear.rotation.z = side * -1.25;
-      }
-      const nose = add(new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.14, 8), mat(0xa9cf8a, { roughness: 0.7 })), 0, 0.83, 0.22);
-      nose.rotation.x = Math.PI / 2;
-      const brow = add(new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.045, 0.03), mat(0x3d5228, { roughness: 0.9 })), 0, 0.95, 0.16);
-      brow.rotation.x = -0.25;
-      const helm = add(
-        new THREE.Mesh(new THREE.SphereGeometry(0.21, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2), mat(0x8a6a4a, { metalness: 0.35, roughness: 0.6 })),
-        -0.03, 0.93,
+      armL.add(shield);
+    } else if (isMage) {
+      const staff = new THREE.Group();
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.034, 0.95, 8), mat(0x6e4a2c, { roughness: 0.85 }));
+      shaft.position.y = 0.3;
+      const orb = new THREE.Mesh(
+        new THREE.SphereGeometry(0.09, 14, 10),
+        mat(0x7fd8ff, { emissive: 0x35b6f2, emissiveIntensity: 1.1, roughness: 0.3 }),
       );
-      helm.scale.set(1, 0.8, 1);
-      const pauldron = add(new THREE.Mesh(new THREE.SphereGeometry(0.13, 14, 10), leather), -0.24, 0.6);
-      pauldron.scale.set(1, 0.75, 1);
-      const loin = add(new THREE.Mesh(new THREE.ConeGeometry(0.23, 0.2, 14), leather), 0, 0.24);
-      loin.rotation.x = Math.PI;
-
+      orb.position.y = 0.84;
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.12, 0.022, 8, 20), gold);
+      ring.position.y = 0.84;
+      ring.rotation.x = Math.PI / 2.4;
+      staff.add(shaft, orb, ring);
+      staff.position.set(0, -0.32, 0.05);
+      staff.rotation.x = 0.15;
+      staff.traverse((c) => { c.castShadow = true; });
+      armR.add(staff);
+    } else if (unit.team === "enemy") {
+      weaponArm = armL;
+      armLBase = -0.1;
+      armRBase = -0.2;
       const spear = new THREE.Group();
-      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.03, 0.8, 8), mat(0x9a6b43, { roughness: 0.8 }));
-      shaft.position.y = 0.24;
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.03, 0.85, 8), mat(0x9a6b43, { roughness: 0.8 }));
+      shaft.position.y = 0.28;
       const tip = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.22, 8), mat(0xd7dde6, { metalness: 0.5, roughness: 0.3 }));
-      tip.position.y = 0.72;
+      tip.position.y = 0.78;
       const wrap = new THREE.Mesh(new THREE.TorusGeometry(0.045, 0.018, 6, 12), mat(0xd14436, { roughness: 0.8 }));
       wrap.rotation.x = Math.PI / 2;
-      wrap.position.y = 0.58;
+      wrap.position.y = 0.62;
       spear.add(shaft, tip, wrap);
-      spear.position.set(-0.32, 0.35, 0.05);
-      spear.rotation.z = 0.16;
+      spear.position.set(0, -0.32, 0.04);
+      spear.rotation.x = 0.25;
       spear.traverse((c) => { c.castShadow = true; });
-      group.add(spear);
-
-      const knife = add(new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.2, 0.015), mat(0xb9c2cc, { metalness: 0.5, roughness: 0.35 })), 0.3, 0.45, 0.12);
-      knife.rotation.z = 2.6;
-    } else if (!isMage) {
-      // Neutral villager: simple hood.
-      const hood = add(new THREE.Mesh(new THREE.ConeGeometry(0.23, 0.3, 16), mat(style.accent, { roughness: 0.9 })), 0, 1.0);
-      hood.rotation.x = 0.12;
+      armL.add(spear);
+      put(armR, new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.2, 0.015), mat(0xb9c2cc, { metalness: 0.5, roughness: 0.35 })), 0, -0.38, 0.08).rotation.z = 2.6;
     }
+
+    armL.rotation.x = armLBase;
+    armR.rotation.x = armRBase;
+
+    const phase = [...unit.id].reduce((sum, ch) => sum + ch.charCodeAt(0) * 1.37, 0);
+    this.unitRigs.set(unit.id, {
+      hips, head: headG, armL, armR, legL, legR, weaponArm, armLBase, armRBase, phase, busyUntil: 0,
+    });
 
     group.traverse((child) => {
       child.userData.tilePos = { x: unit.pos.x, y: unit.pos.y };
